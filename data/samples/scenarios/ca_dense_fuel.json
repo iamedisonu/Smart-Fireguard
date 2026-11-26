@@ -1,0 +1,26 @@
+{
+  "id": "ca_dense_fuel",
+  "title": "CA dense fuel patch",
+  "notes": "Synthetic CA grid. Dense fuel_fraction with two ignitions. NIROPS August Complex / Bobcat PNGs are qualitative references for 'big / multi-day' feel only.",
+  "inspired_by_nirops": [
+    "CA-MNF-000753_AugustComplex_progression.png",
+    "CA-ANF-003687_Bobcat_progression.png"
+  ],
+  "uci_meteo_hint": {
+    "temp_p50_ref": 19.3,
+    "rh_p50_ref": 42.0,
+    "mapped_wind_speed": 3.5,
+    "note": "Mild-moderate wind; density does the work. UCI temp/RH are Portugal meteo, not CA fuels."
+  },
+  "grid_w": 40,
+  "grid_h": 40,
+  "fuel_fraction": 0.95,
+  "ignition_cells": [[10, 10], [28, 12]],
+  "wind_speed": 3.5,
+  "wind_direction_deg": 180,
+  "p_h": 0.45,
+  "c1": 0.045,
+  "c2": 0.131,
+  "max_steps": 45,
+  "seed": 99
+}

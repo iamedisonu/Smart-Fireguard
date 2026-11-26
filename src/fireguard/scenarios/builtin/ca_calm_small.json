@@ -1,0 +1,24 @@
+{
+  "id": "ca_calm_small",
+  "title": "CA calm / small start",
+  "notes": "Synthetic CA grid. Inspired by a slower-looking Electra growth curve shape — not a perimeter replay. Low wind, modest p_h.",
+  "inspired_by_nirops": [
+    "CA-AEU-017769_Electra_progression.png"
+  ],
+  "uci_meteo_hint": {
+    "wind_p50_ref": 4.0,
+    "mapped_wind_speed": 1.5,
+    "note": "UCI wind median ~4 used only as a relative 'calm' hint; units are not NIROPS."
+  },
+  "grid_w": 32,
+  "grid_h": 32,
+  "fuel_fraction": 0.80,
+  "ignition_cells": [[16, 16]],
+  "wind_speed": 1.5,
+  "wind_direction_deg": 270,
+  "p_h": 0.35,
+  "c1": 0.045,
+  "c2": 0.131,
+  "max_steps": 35,
+  "seed": 42
+}

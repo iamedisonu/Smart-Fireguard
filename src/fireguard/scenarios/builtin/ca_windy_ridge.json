@@ -1,0 +1,25 @@
+{
+  "id": "ca_windy_ridge",
+  "title": "CA windy ridge",
+  "notes": "Synthetic CA grid. Inspired by fast Caldor / Dixie-style growth curves (steep area-vs-time). Higher wind + p_h. Still not validated against NIROPS acres.",
+  "inspired_by_nirops": [
+    "CA-ENF-024030_Caldor_progression.png",
+    "CA-BTU-009205_Dixie_progression.png"
+  ],
+  "uci_meteo_hint": {
+    "wind_p90_ref": 6.3,
+    "mapped_wind_speed": 6.0,
+    "note": "UCI wind p90 ~6.3 mapped into a stronger demo wind_speed."
+  },
+  "grid_w": 48,
+  "grid_h": 40,
+  "fuel_fraction": 0.88,
+  "ignition_cells": [[8, 20]],
+  "wind_speed": 6.0,
+  "wind_direction_deg": 225,
+  "p_h": 0.55,
+  "c1": 0.045,
+  "c2": 0.131,
+  "max_steps": 50,
+  "seed": 7
+}
