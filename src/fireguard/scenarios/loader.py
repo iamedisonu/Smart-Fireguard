@@ -28,6 +28,11 @@ OPTIONAL_DEFAULTS = {
     "notes": "",
     "c1": 0.045,
     "c2": 0.131,
+    "p_veg": 0.0,
+    "p_den": 0.0,
+    "p_s": 1.0,
+    "moisture": 0.0,
+    "burn_residence": 1,
     "inspired_by_nirops": [],
     "uci_meteo_hint": {},
 }
@@ -97,6 +102,15 @@ def validate_scenario(data: dict[str, Any]) -> dict[str, Any]:
 
     out["c1"] = float(out["c1"])
     out["c2"] = float(out["c2"])
+    out["p_veg"] = float(out["p_veg"])
+    out["p_den"] = float(out["p_den"])
+    out["p_s"] = float(out["p_s"])
+    out["moisture"] = float(out["moisture"])
+    if not (0.0 <= out["moisture"] <= 1.0):
+        raise ValueError("moisture must be in [0, 1]")
+    out["burn_residence"] = int(out["burn_residence"])
+    if out["burn_residence"] < 1:
+        raise ValueError("burn_residence must be >= 1")
     out["max_steps"] = int(out["max_steps"])
     if out["max_steps"] < 1:
         raise ValueError("max_steps must be >= 1")
