@@ -35,6 +35,7 @@ OPTIONAL_DEFAULTS = {
     "burn_residence": 1,
     "inspired_by_nirops": [],
     "uci_meteo_hint": {},
+    "priority_cells": [],
 }
 
 
@@ -125,6 +126,13 @@ def validate_scenario(data: dict[str, Any]) -> dict[str, Any]:
         out["uci_meteo_hint"] = {}
     if not isinstance(out["uci_meteo_hint"], dict):
         raise ValueError("uci_meteo_hint must be an object")
+
+    pri = out.get("priority_cells") or []
+    if not isinstance(pri, list):
+        raise ValueError("priority_cells must be a list of [x, y]")
+    out["priority_cells"] = [
+        list(_as_int_pair(c, grid_w=out["grid_w"], grid_h=out["grid_h"])) for c in pri
+    ]
 
     return out
 

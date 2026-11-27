@@ -46,3 +46,7 @@ reports/*
 # Env secrets
 .env
 .env.*
+
+# Streamlit agent skill symlinks (local env; do not commit)
+.agents/
+.claude/

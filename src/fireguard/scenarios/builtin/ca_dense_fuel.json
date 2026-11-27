@@ -16,6 +16,7 @@
   "grid_h": 40,
   "fuel_fraction": 0.95,
   "ignition_cells": [[10, 10], [28, 12]],
+  "priority_cells": [[20, 28], [21, 28], [20, 29], [21, 29], [32, 32], [33, 32]],
   "wind_speed": 3.5,
   "wind_direction_deg": 180,
   "p_h": 0.45,

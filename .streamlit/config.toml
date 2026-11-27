@@ -1,0 +1,14 @@
+[theme]
+base = "dark"
+# Clear the Streamlit toolbar so Step / metrics are not clipped underneath.
+paddingTop = "2.0rem"
+paddingBottom = "0.6rem"
+showSidebarBorder = true
+# Slightly larger base type for MacBook readability.
+baseFontSize = 15
+
+[browser]
+gatherUsageStats = false
+
+[server]
+headless = false
