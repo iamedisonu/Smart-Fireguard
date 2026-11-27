@@ -13,6 +13,7 @@ from fireguard.ca.grid import (
     CellState,
     build_fuel_grid,
     burned_fraction,
+    containment_fraction,
     count_state,
     default_density_map,
     default_moisture_map,
@@ -87,7 +88,33 @@ class CAParams:
 
 @dataclass
 class WildfireCA:
-    """Probabilistic Moore-neighborhood wildfire cellular automaton."""
+    """Probabilistic Moore-neighborhood wildfire cellular automaton.
+
+    Main loop
+    ---------
+    - ``step()`` — one synchronous tick (uses current grid to build next grid).
+    - ``run(n)`` — call ``step`` ``n`` times (default ``params.max_steps``).
+    - ``run_until_extinguished()`` — step until no BURNING cells (or max).
+
+    Stats
+    -----
+    - ``burned_fraction()`` — (BURNED + BURNING) / initial_fuel.
+    - ``containment_fraction()`` — 1 - burned_fraction (fuel saved).
+    - ``stats()`` — one dict with both fractions + cell counts + step index.
+    - ``run`` / ``run_until_extinguished`` return the same numbers plus history.
+
+    Barriers
+    --------
+    Pass ``barrier_cells`` into ``create_simulation`` / ``simulation_from_scenario``,
+    or call ``place_barriers(...)`` on a live sim. BARRIER cells never ignite and
+    break Moore spread (fire cannot jump a continuous wall).
+
+    Risk map (Stage 6 helper)
+    -------------------------
+    ``risk_map()`` returns per-cell ignition probability *right now* for FUEL
+    cells that touch at least one BURNING neighbor (no RNG draw). Handy for a
+    heatmap overlay later; not used by the GA fitness loop.
+    """
 
     grid: np.ndarray
     params: CAParams
@@ -134,7 +161,7 @@ class WildfireCA:
         """Deep copy of grid/layers; RNG is a fresh Generator with same bit state."""
         new_rng = np.random.default_rng()
         new_rng.bit_generator.state = self.rng.bit_generator.state
-        return WildfireCA(
+        cloned = WildfireCA(
             grid=self.grid.copy(),
             params=CAParams(**self.params.__dict__),
             rng=new_rng,
@@ -144,8 +171,11 @@ class WildfireCA:
             step_index=self.step_index,
             initial_fuel=self.initial_fuel,
         )
+        cloned._burn_age = self._burn_age.copy()
+        return cloned
 
     def counts(self) -> dict[str, int]:
+        """Cell-state tallies plus current ``step`` index."""
         g = self.grid
         return {
             "empty": count_state(g, CellState.EMPTY),
@@ -157,10 +187,151 @@ class WildfireCA:
         }
 
     def burned_fraction(self) -> float:
+        """Share of ``initial_fuel`` that is BURNED or still BURNING (0..1)."""
         return burned_fraction(self.grid, initial_fuel=self.initial_fuel)
 
+    def containment_fraction(self) -> float:
+        """Share of ``initial_fuel`` that never caught: ``1 - burned_fraction``."""
+        return containment_fraction(self.grid, initial_fuel=self.initial_fuel)
+
+    def stats(self) -> dict[str, Any]:
+        """Snapshot used by demos / GA later: fractions + counts + fuel budget.
+
+        Keys
+        ----
+        burned_fraction : float
+            (BURNED + BURNING) / initial_fuel
+        containment_fraction : float
+            1 - burned_fraction (fuel saved / not ignited)
+        initial_fuel : int
+            Burnable cells at sim start (FUEL + BURNING); barriers excluded
+        counts : dict
+            empty / fuel / burning / burned / barrier / step
+        step : int
+            Same as ``step_index`` / ``counts["step"]``
+        """
+        return {
+            "burned_fraction": self.burned_fraction(),
+            "containment_fraction": self.containment_fraction(),
+            "initial_fuel": int(self.initial_fuel),
+            "counts": self.counts(),
+            "step": self.step_index,
+        }
+
+    def place_barriers(
+        self,
+        barrier_cells: list[tuple[int, int]] | list[list[int]],
+    ) -> int:
+        """Write BARRIER cells onto the live grid (firebreak API).
+
+        - Out-of-bounds → ``ValueError``.
+        - Replacing FUEL / BURNING / BURNED shrinks ``initial_fuel`` so burned
+          / containment fractions stay honest after mid-run placement.
+        - Clears burn age on any cell that becomes a barrier.
+        - BARRIER cells never ignite and break Moore spread across that cell.
+
+        Returns how many cells were marked BARRIER.
+        """
+        g = self.grid
+        n = 0
+        for cell in barrier_cells:
+            x, y = int(cell[0]), int(cell[1])
+            if not (0 <= x < self.width and 0 <= y < self.height):
+                raise ValueError(
+                    f"barrier cell {(x, y)} outside grid {self.width}x{self.height}"
+                )
+            prev = int(g[y, x])
+            if prev in (
+                CellState.FUEL,
+                CellState.BURNING,
+                CellState.BURNED,
+            ):
+                self.initial_fuel = max(0, int(self.initial_fuel) - 1)
+            g[y, x] = CellState.BARRIER
+            self._burn_age[y, x] = 0
+            n += 1
+        return n
+
+    def _best_wind_factor_from_burning(self, x: int, y: int) -> float | None:
+        """Max ``p_w`` over BURNING Moore neighbors, or ``None`` if none touch."""
+        g = self.grid
+        h, w = g.shape
+        p = self.params
+        best_pw = 0.0
+        has_burning = False
+        for dx, dy in MOORE_OFFSETS:
+            nx, ny = int(x) + dx, int(y) + dy
+            if nx < 0 or ny < 0 or nx >= w or ny >= h:
+                continue
+            if g[ny, nx] != CellState.BURNING:
+                continue
+            has_burning = True
+            # Neighbor is at fuel+(dx,dy); spread burning→fuel is (-dx,-dy)
+            pw = wind_factor(
+                p.wind_speed,
+                p.wind_direction_deg,
+                -dx,
+                -dy,
+                c1=p.c1,
+                c2=p.c2,
+            )
+            if pw > best_pw:
+                best_pw = pw
+        if not has_burning:
+            return None
+        return best_pw
+
+    def cell_ignition_probability(self, x: int, y: int) -> float:
+        """Deterministic p_burn for cell (x, y) given the *current* grid.
+
+        Returns 0 if the cell is not FUEL or has no BURNING Moore neighbor.
+        Does not draw from the RNG (safe for risk maps / UI).
+        """
+        if not (0 <= x < self.width and 0 <= y < self.height):
+            raise ValueError(
+                f"cell {(x, y)} outside grid {self.width}x{self.height}"
+            )
+        if int(self.grid[y, x]) != CellState.FUEL:
+            return 0.0
+        best_pw = self._best_wind_factor_from_burning(x, y)
+        if best_pw is None:
+            return 0.0
+        p = self.params
+        return ignition_probability(
+            p_h=p.p_h,
+            p_veg=float(self.veg[y, x]),
+            p_den=float(self.density[y, x]),
+            p_w=best_pw,
+            p_s=p.p_s,
+            moisture=float(self.moisture_map[y, x]),
+        )
+
+    def risk_map(self) -> np.ndarray:
+        """(height, width) float map of current ignition probability for FUEL cells.
+
+        Non-FUEL cells and FUEL with no burning neighbor are 0. Values are the
+        same ``p_burn`` the next ``step()`` would compare against ``rng.random()``.
+        Stage 6 can color this as a risk overlay; Stage 4/5 do not require it.
+        """
+        h, w = self.grid.shape
+        out = np.zeros((h, w), dtype=np.float64)
+        fuel_yx = np.argwhere(self.grid == CellState.FUEL)
+        for y, x in fuel_yx:
+            out[int(y), int(x)] = self.cell_ignition_probability(int(x), int(y))
+        return out
+
     def step(self) -> dict[str, int]:
-        """One synchronous CA update. Returns counts after the step."""
+        """One synchronous CA update.
+
+        Rules (everyone reads the old grid, then writes the new one):
+        1. BURNING cells age; after ``burn_residence`` they become BURNED.
+        2. Each FUEL cell with ≥1 BURNING Moore neighbor ignites with
+           probability ``ignition_probability(...)`` (wind + moisture + env).
+        3. BARRIER / EMPTY / BURNED never ignite.
+
+        Returns ``counts()`` after the tick. Prefer ``stats()`` when you also
+        need burned / containment fractions.
+        """
         g = self.grid
         h, w = g.shape
         p = self.params
@@ -181,28 +352,8 @@ class WildfireCA:
         fuel_yx = np.argwhere(g == CellState.FUEL)
 
         for y, x in fuel_yx:
-            # Max wind-biased link among burning Moore neighbors
-            best_pw = 0.0
-            has_burning = False
-            for dx, dy in MOORE_OFFSETS:
-                nx, ny = int(x) + dx, int(y) + dy
-                if nx < 0 or ny < 0 or nx >= w or ny >= h:
-                    continue
-                if g[ny, nx] != CellState.BURNING:
-                    continue
-                has_burning = True
-                # Neighbor is at fuel+(dx,dy); spread burning→fuel is (-dx,-dy)
-                pw = wind_factor(
-                    p.wind_speed,
-                    p.wind_direction_deg,
-                    -dx,
-                    -dy,
-                    c1=p.c1,
-                    c2=p.c2,
-                )
-                if pw > best_pw:
-                    best_pw = pw
-            if not has_burning:
+            best_pw = self._best_wind_factor_from_burning(int(x), int(y))
+            if best_pw is None:
                 continue
 
             p_burn = ignition_probability(
@@ -222,39 +373,47 @@ class WildfireCA:
         self.step_index += 1
         return self.counts()
 
+    def _summary(self, *, steps_run: int, history: list[dict[str, int]]) -> dict[str, Any]:
+        snap = self.stats()
+        return {
+            "steps_run": steps_run,
+            "final_step": self.step_index,
+            "counts": snap["counts"],
+            "burned_fraction": snap["burned_fraction"],
+            "containment_fraction": snap["containment_fraction"],
+            "initial_fuel": snap["initial_fuel"],
+            "history": history,
+            "grid": self.grid,
+        }
+
     def run(self, steps: int | None = None) -> dict[str, Any]:
-        """Run ``steps`` ticks (default ``params.max_steps``). Returns summary."""
+        """Run ``steps`` ticks (default ``params.max_steps``).
+
+        Returns a summary dict:
+        ``steps_run``, ``final_step``, ``counts``, ``burned_fraction``,
+        ``containment_fraction``, ``initial_fuel``, ``history``, ``grid``.
+        """
         n = int(self.params.max_steps if steps is None else steps)
         if n < 0:
             raise ValueError("steps must be >= 0")
         history = [self.counts()]
         for _ in range(n):
             history.append(self.step())
-        return {
-            "steps_run": n,
-            "final_step": self.step_index,
-            "counts": self.counts(),
-            "burned_fraction": self.burned_fraction(),
-            "history": history,
-            "grid": self.grid,
-        }
+        return self._summary(steps_run=n, history=history)
 
     def run_until_extinguished(self, max_steps: int | None = None) -> dict[str, Any]:
-        """Step until no BURNING cells or max_steps reached."""
+        """Step until no BURNING cells remain, or ``max_steps`` is hit.
+
+        Same return shape as ``run()``. ``steps_run`` is how many ticks actually
+        advanced (may be less than ``max_steps``).
+        """
         n = int(self.params.max_steps if max_steps is None else max_steps)
         history = [self.counts()]
         for _ in range(n):
             if count_state(self.grid, CellState.BURNING) == 0:
                 break
             history.append(self.step())
-        return {
-            "steps_run": len(history) - 1,
-            "final_step": self.step_index,
-            "counts": self.counts(),
-            "burned_fraction": self.burned_fraction(),
-            "history": history,
-            "grid": self.grid,
-        }
+        return self._summary(steps_run=len(history) - 1, history=history)
 
 
 def create_simulation(
@@ -270,7 +429,11 @@ def create_simulation(
     density: np.ndarray | None = None,
     moisture_map: np.ndarray | None = None,
 ) -> WildfireCA:
-    """Build a seeded WildfireCA from size + fuel fraction + optional barriers."""
+    """Build a seeded WildfireCA from size + fuel fraction + optional barriers.
+
+    ``barrier_cells`` are placed before ignition. Ignition on a BARRIER cell is
+    skipped (the barrier stays). Same ``seed`` → same fuel layout and burn path.
+    """
     p = params or CAParams()
     if seed is not None:
         p = CAParams(**{**p.__dict__, "seed": int(seed)})
@@ -314,7 +477,10 @@ def simulation_from_scenario(
     moisture: float | None = None,
     override_seed: int | None = None,
 ) -> WildfireCA:
-    """Create a CA run from a validated scenario dict (Stage 3 JSON)."""
+    """Create a CA run from a validated scenario dict (Stage 3 JSON).
+
+    Optional ``barrier_cells`` are the same firebreak list Stage 5's GA will pass.
+    """
     moisture_val = (
         float(moisture)
         if moisture is not None

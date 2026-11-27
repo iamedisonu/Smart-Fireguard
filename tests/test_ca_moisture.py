@@ -76,6 +76,43 @@ def test_wetter_run_burns_less_than_dry():
     assert wet.burned_fraction() < dry.burned_fraction()
 
 
+def test_moisture_monotonic_burned_fraction_multi_seed():
+    """Higher moisture → lower (or equal) burned fraction for the same seed/layout."""
+    moistures = (0.0, 0.3, 0.6, 0.9)
+    seeds = (3, 17, 29, 41)
+    for seed in seeds:
+        fractions = []
+        for m in moistures:
+            sim = create_simulation(
+                18,
+                18,
+                fuel_fraction=1.0,
+                ignition_cells=[(9, 9)],
+                params=CAParams(
+                    p_h=0.6,
+                    moisture=m,
+                    wind_speed=1.5,
+                    max_steps=18,
+                    seed=seed,
+                ),
+            )
+            sim.run()
+            fractions.append(sim.burned_fraction())
+        # Non-increasing as moisture rises
+        for a, b in zip(fractions, fractions[1:]):
+            assert b <= a + 1e-12, (seed, moistures, fractions)
+        # Dry must burn strictly more than nearly saturated
+        assert fractions[0] > fractions[-1]
+
+
+def test_moisture_scales_p_burn_linearly_in_formula():
+    """Evidence that p_m = 1 - moisture is the only damper when other knobs fixed."""
+    base = dict(p_h=0.8, p_veg=0.0, p_den=0.0, p_w=1.0, p_s=1.0)
+    for m in (0.0, 0.25, 0.5, 0.75, 1.0):
+        got = ignition_probability(**base, moisture=m)
+        assert got == pytest.approx(0.8 * (1.0 - m))
+
+
 def test_invalid_moisture_rejected():
     with pytest.raises(ValueError, match="moisture"):
         CAParams(moisture=1.5)

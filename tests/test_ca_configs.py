@@ -47,7 +47,22 @@ def test_all_builtin_scenarios_run_headless():
         result = sim.run(sim.params.max_steps)
         assert result["steps_run"] == sim.params.max_steps
         assert 0.0 <= result["burned_fraction"] <= 1.0
+        assert 0.0 <= result["containment_fraction"] <= 1.0
+        assert result["burned_fraction"] + result["containment_fraction"] == pytest.approx(
+            1.0
+        )
         assert result["counts"]["burning"] + result["counts"]["burned"] >= 1
+
+
+def test_scenario_accepts_barrier_cells():
+    sc = load_scenario_by_id("ca_calm_small")
+    # Vertical wall through mid grid
+    mid_x = sc["grid_w"] // 2
+    wall = [(mid_x, y) for y in range(sc["grid_h"])]
+    sim = simulation_from_scenario(sc, barrier_cells=wall)
+    assert sim.counts()["barrier"] == sc["grid_h"]
+    result = sim.run(min(10, sc["max_steps"]))
+    assert "containment_fraction" in result
 
 
 def test_simulation_from_scenario_honors_seed_and_wind():

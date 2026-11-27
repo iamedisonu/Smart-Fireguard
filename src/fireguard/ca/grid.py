@@ -107,7 +107,11 @@ def place_barriers(
     grid: np.ndarray,
     barrier_cells: list[tuple[int, int]] | list[list[int]],
 ) -> int:
-    """Mark cells as BARRIER (protected). Skips out-of-bounds with ValueError."""
+    """Mark cells as BARRIER (firebreak). Fire never ignites these cells.
+
+    Raises ``ValueError`` if any cell is outside the grid.
+    Returns how many cells were written as BARRIER.
+    """
     h, w = grid.shape
     count = 0
     for cell in barrier_cells:
@@ -124,7 +128,15 @@ def count_state(grid: np.ndarray, state: int | CellState) -> int:
 
 
 def burned_fraction(grid: np.ndarray, *, initial_fuel: int | None = None) -> float:
-    """Burned / (burned + burning + remaining fuel), or vs ``initial_fuel`` if given."""
+    """Fraction of burnable fuel that has caught fire so far.
+
+    With ``initial_fuel`` (preferred for CA stats):
+        (BURNED + BURNING) / initial_fuel
+    Without it (snapshot-only fallback):
+        (BURNED + BURNING) / (BURNED + BURNING + FUEL)
+
+    Barriers and EMPTY are never in the denominator.
+    """
     burned = count_state(grid, CellState.BURNED)
     burning = count_state(grid, CellState.BURNING)
     fuel = count_state(grid, CellState.FUEL)
@@ -136,6 +148,14 @@ def burned_fraction(grid: np.ndarray, *, initial_fuel: int | None = None) -> flo
     if denom <= 0:
         return 0.0
     return (burned + burning) / float(denom)
+
+
+def containment_fraction(grid: np.ndarray, *, initial_fuel: int | None = None) -> float:
+    """Fraction of initial burnable fuel that has *not* caught fire: ``1 - burned_fraction``.
+
+    Useful as a "how much did we save?" score when barriers are present.
+    """
+    return 1.0 - burned_fraction(grid, initial_fuel=initial_fuel)
 
 
 def make_uniform_layer(

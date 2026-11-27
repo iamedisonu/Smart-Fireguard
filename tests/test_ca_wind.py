@@ -65,16 +65,24 @@ def test_negative_wind_rejected():
         wind_factor(-1.0, 0.0, 1, 0)
 
 
-def test_wind_bias_shifts_burn_footprint():
-    """Strong east wind should leave more burned cells on the +x side of ignition."""
+def _burn_centroid(sim) -> tuple[float, float]:
+    from fireguard.ca.grid import CellState
+
+    burned = (sim.grid == CellState.BURNED) | (sim.grid == CellState.BURNING)
+    ys, xs = np.where(burned)
+    assert len(xs) > 0
+    return float(xs.mean()), float(ys.mean())
+
+
+def _run_wind_footprint(direction_deg: float, seed: int):
     from fireguard.ca.spread import CAParams, create_simulation
 
     params = CAParams(
         p_h=0.9,
         wind_speed=8.0,
-        wind_direction_deg=0.0,  # blow toward +x
+        wind_direction_deg=direction_deg,
         max_steps=12,
-        seed=123,
+        seed=seed,
         moisture=0.0,
     )
     sim = create_simulation(
@@ -85,7 +93,53 @@ def test_wind_bias_shifts_burn_footprint():
         params=params,
     )
     sim.run()
-    burned = (sim.grid == 3) | (sim.grid == 2)  # BURNED or BURNING
-    xs = np.argwhere(burned)[:, 1]  # columns
-    # Mean burned x should sit east of ignition
-    assert xs.mean() > 12.0
+    return _burn_centroid(sim)
+
+
+def test_wind_bias_shifts_burn_footprint():
+    """Strong east wind should leave more burned cells on the +x side of ignition."""
+    mean_x, _ = _run_wind_footprint(0.0, seed=123)
+    assert mean_x > 12.0
+
+
+def test_wind_asymmetry_cardinal_directions_multi_seed():
+    """Downwind side of the burn footprint wins for E/W/N/S across several seeds."""
+    # (direction_deg, axis, expect_greater_than_ignition)
+    cases = [
+        (0.0, "x", True),  # east → mean x > 12
+        (180.0, "x", False),  # west → mean x < 12
+        (90.0, "y", True),  # south (+y) → mean y > 12
+        (270.0, "y", False),  # north (-y) → mean y < 12
+    ]
+    seeds = (11, 22, 33, 44, 55)
+    for direction, axis, expect_high in cases:
+        coords = []
+        for seed in seeds:
+            mx, my = _run_wind_footprint(direction, seed)
+            coords.append(mx if axis == "x" else my)
+        mean_coord = float(np.mean(coords))
+        if expect_high:
+            assert mean_coord > 12.0, (direction, axis, mean_coord, coords)
+        else:
+            assert mean_coord < 12.0, (direction, axis, mean_coord, coords)
+
+
+def test_east_vs_west_wind_centroids_oppose():
+    """Same seed: east-wind centroid x should exceed west-wind centroid x."""
+    east_x, _ = _run_wind_footprint(0.0, seed=7)
+    west_x, _ = _run_wind_footprint(180.0, seed=7)
+    assert east_x > west_x
+    assert east_x > 12.0
+    assert west_x < 12.0
+
+
+def test_downwind_link_dominates_all_moore_offsets():
+    """For wind toward +x, the east offset has the unique max p_w."""
+    factors = moore_wind_factors(6.0, 0.0)
+    east = factors[(1, 0)]
+    assert east == max(factors.values())
+    assert east > factors[(-1, 0)]
+    # Side / diagonal must sit strictly below pure downwind
+    for key, val in factors.items():
+        if key != (1, 0):
+            assert val < east

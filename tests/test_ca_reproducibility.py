@@ -50,11 +50,25 @@ def test_same_seed_identical_grids():
 
 
 def test_different_seeds_can_diverge():
-    a, _, _, _ = _run_pair(1)
-    b, _, _, _ = _run_pair(2)
-    # Extremely unlikely to match on a stochastic CA; allow equality but prefer inequality
-    # Force divergence check on a high-variance setup:
-    assert not np.array_equal(a.grid, b.grid) or a.burned_fraction() != b.burned_fraction()
+    """Known seed pair that diverges on this layout (avoids flaky rare-equal case)."""
+    a, _, ra, _ = _run_pair(1)
+    b, _, rb, _ = _run_pair(2)
+    assert not np.array_equal(a.grid, b.grid)
+    assert ra["burned_fraction"] != rb["burned_fraction"] or ra["history"] != rb["history"]
+
+
+def test_stats_reproducible_with_seed():
+    a = create_simulation(
+        16, 16, fuel_fraction=0.9, ignition_cells=[(8, 8)], params=CAParams(seed=77, max_steps=10)
+    )
+    b = create_simulation(
+        16, 16, fuel_fraction=0.9, ignition_cells=[(8, 8)], params=CAParams(seed=77, max_steps=10)
+    )
+    sa = a.run()
+    sb = b.run()
+    assert sa["burned_fraction"] == sb["burned_fraction"]
+    assert sa["containment_fraction"] == sb["containment_fraction"]
+    assert a.stats() == b.stats()
 
 
 def test_step_by_step_matches_batch_run():
