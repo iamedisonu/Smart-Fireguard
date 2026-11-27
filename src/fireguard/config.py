@@ -19,7 +19,7 @@ DEFAULT_MAX_STEPS = 40
 DEFAULT_SEED = 42
 DEFAULT_BURN_RESIDENCE = 1  # BURNING → BURNED after this many steps
 
-# --- GA placeholders (Stage 5; unused in Stage 4) ---
+# --- GA defaults (Stage 5) ---
 DEFAULT_K_BARRIERS = 8
 DEFAULT_POP_SIZE = 30
 DEFAULT_GENERATIONS = 40
@@ -27,3 +27,5 @@ DEFAULT_TOURNAMENT_SIZE = 3
 DEFAULT_CROSSOVER_RATE = 0.8
 DEFAULT_MUTATION_RATE = 0.15
 DEFAULT_ELITISM = 2
+DEFAULT_PRIORITY_WEIGHT = 1.0  # fitness += weight * (priority cells burned / n)
+DEFAULT_OVER_BUDGET_PENALTY = 1.0  # fitness += penalty * max(0, n_barriers - K)
