@@ -155,7 +155,17 @@ def list_builtin_scenario_paths() -> list[Path]:
     d = builtin_dir()
     if not d.is_dir():
         return []
-    return sorted(d.glob("*.json"))
+    # Skip AppleDouble / junk (e.g. ._* from macOS tar) and non-utf8 files.
+    out: list[Path] = []
+    for p in sorted(d.glob("*.json")):
+        if p.name.startswith("._"):
+            continue
+        try:
+            p.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            continue
+        out.append(p)
+    return out
 
 
 def load_builtin_scenarios() -> list[dict[str, Any]]:

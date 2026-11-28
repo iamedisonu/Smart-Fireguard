@@ -95,16 +95,17 @@ ONBOARDING_TIPS: tuple[OnboardingTip, ...] = (
         id="welcome",
         title="Welcome to FireGuard AI",
         body=(
-            "This is a teachable wildfire demo. Orange cells are burning. "
-            "Fire spreads to neighboring fuel each step."
+            "Teachable wildfire demo. Orange cells are burning; fire spreads "
+            "to neighboring fuel each step. Prefer scenario ca_windy_ridge "
+            "for a clear none / random / GA story."
         ),
     ),
     OnboardingTip(
         id="wind",
         title="Wind pushes the fire",
         body=(
-            "The wind arrow on the map shows blow-toward direction. "
-            "Use ←/→ to turn it and ,/. to change speed — watch the path change."
+            "The wind arrow shows blow-toward direction. Change speed and "
+            "angle under Environment in the sidebar (pygame also has keys)."
         ),
     ),
     OnboardingTip(
@@ -120,16 +121,17 @@ ONBOARDING_TIPS: tuple[OnboardingTip, ...] = (
         title="None · Random · GA",
         body=(
             "None = no barriers. Random = K legal cells at random. "
-            "GA = Genetic Algorithm searches for a stronger K-cell layout."
+            "GA = Genetic Algorithm searches for a stronger K-cell layout. "
+            "Use Start (reset + deploy + run) when you change mode."
         ),
     ),
     OnboardingTip(
         id="compare",
         title="Compare to see the delta",
         body=(
-            "Hit Compare modes (C) for a side-by-side A/B/C run. Big callouts "
-            "show how much burned % drops vs no barriers. Try-this presets "
-            "jump you into ready demos."
+            "Hit Compare modes in the sidebar for a none / random / GA table "
+            "on this seed. GA may take ~30–90 s on windy. Try-this presets "
+            "jump into ready demos."
         ),
     ),
 )
@@ -280,7 +282,15 @@ class UISession:
 
     # ---------------------------------------------------------------- controls
     def set_mode(self, mode: InterventionMode | str) -> InterventionMode:
-        self.mode = InterventionMode(mode)
+        new_mode = InterventionMode(mode)
+        if new_mode is not self.mode:
+            # Drop mode-specific teach banners so GA never shows "Random…" copy.
+            if self.active_teach is not None and self.active_teach.kind in {
+                "random_deploy",
+                "ga_deploy",
+            }:
+                self.dismiss_teach()
+            self.mode = new_mode
         return self.mode
 
     def set_k(self, k: int) -> int:
@@ -724,6 +734,9 @@ class UISession:
 
     def compare_all(self) -> dict[str, CompareStats]:
         """Run none / random / GA once each; store and return compare table."""
+        # Clear overlays so a stale teach banner cannot hide the new table.
+        self.running = False
+        self.dismiss_teach()
         out: dict[str, CompareStats] = {}
         for mode in (
             InterventionMode.NONE,
@@ -736,13 +749,15 @@ class UISession:
         deltas = self.compare_deltas()
         winner = deltas.get("best_mode", "ga")
         saved = float(deltas.get("ga_vs_none_burned_pp", 0.0))
+        # Allow a fresh compare teach even if an earlier one was seen.
+        self.seen_teach_kinds.discard("compare_done")
         self._emit_teach(
             "compare_done",
             "Compare complete",
             (
                 f"Best burned % so far: {winner}. GA saved about {saved:.1f} "
-                "percentage points vs no barriers on this seed. Read the big "
-                "delta callouts in the panel."
+                "percentage points vs no barriers on this seed. Read the "
+                "compare table and delta callouts on the right."
             ),
         )
         return out

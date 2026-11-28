@@ -16,7 +16,7 @@ Or::
 from __future__ import annotations
 
 import math
-import time
+from datetime import timedelta
 from typing import Any
 
 import numpy as np
@@ -56,11 +56,14 @@ IGNITION_MARK = pal.IGNITION_MARK
 
 LEGEND = pal.LEGEND
 
-_TICK_SEC = 0.12
+_TICK_SEC = 0.15
 # Landscape map targets for a typical MacBook main pane (~1440×900 with sidebar).
 # Wide rectangle fills the map column; height leaves room for burned % / wind / legend.
 _MAP_TARGET_W = 880
 _MAP_TARGET_H = 520
+# Match Stage 7 laptop GA budget (honest single-seed demo; offline suite owns means).
+_UI_GA_POP = 8
+_UI_GA_GENS = 6
 
 
 def _hash_noise(yy: np.ndarray, xx: np.ndarray, seed: float) -> np.ndarray:
@@ -327,15 +330,51 @@ def _cell_size_for(session: UISession) -> tuple[int, int]:
 
 def _get_session() -> UISession:
     if "ui" not in st.session_state:
-        ui = UISession(scenario_id="ca_calm_small")
-        ui.ga_pop_size = 12
-        ui.ga_generations = 8
-        # Tips stay collapsed on first load so the map owns the viewport.
+        # Windy default so none / random / GA actually separate (calm barely burns).
+        ui = UISession(scenario_id="ca_windy_ridge")
+        ui.ga_pop_size = _UI_GA_POP
+        ui.ga_generations = _UI_GA_GENS
+        # Tips stay collapsed; teach pauses off so the live talk is not interrupted.
         ui.show_onboarding = False
         ui.onboarding_index = 0
-        ui.teach_enabled = True
+        ui.teach_enabled = False
         st.session_state.ui = ui
     return st.session_state.ui  # type: ignore[return-value]
+
+
+def _sync_teach_from_widget(ui: UISession) -> None:
+    """Trust the keyed checkbox (default off); never resurrect dataclass True."""
+    ui.set_teach_enabled(bool(st.session_state.get("teach_pauses", False)))
+
+
+def _start_with_spinner(ui: UISession) -> None:
+    """Reset + deploy + run; show a spinner while GA evolves."""
+    _sync_teach_from_widget(ui)
+    if ui.mode is InterventionMode.GA:
+        with st.spinner(
+            f"GA evolving barriers (pop={ui.ga_pop_size}, gens={ui.ga_generations})…"
+        ):
+            ui.start()
+    else:
+        ui.start()
+
+
+def _play_with_spinner(ui: UISession) -> None:
+    """Resume / deploy-at-step-0; spinner only when GA must run first."""
+    _sync_teach_from_widget(ui)
+    needs_ga = (
+        ui.mode is InterventionMode.GA
+        and not ui.deployments
+        and ui.sim is not None
+        and ui.sim.step_index == 0
+    )
+    if needs_ga:
+        with st.spinner(
+            f"GA evolving barriers (pop={ui.ga_pop_size}, gens={ui.ga_generations})…"
+        ):
+            ui.play()
+    else:
+        ui.play()
 
 
 def _fmt_delta(pp: float) -> str:
@@ -461,11 +500,16 @@ def render_app() -> None:
 
     ui = _get_session()
     assert ui.sim is not None
+    # Apply teach default before any Start/Compare handler can deploy.
+    if "teach_pauses" not in st.session_state:
+        st.session_state.teach_pauses = False
+    _sync_teach_from_widget(ui)
 
     # ---- sidebar: all controls (keep main pane for the map) ------------
     with st.sidebar:
         st.markdown("**FireGuard AI**")
         st.caption("CA + GA · none / random / GA")
+        st.caption("Demo: windy → Start each mode → Compare")
 
         st.header("Run")
         r1, r2 = st.columns(2)
@@ -474,7 +518,7 @@ def render_app() -> None:
                 if ui.running:
                     ui.pause()
                 else:
-                    ui.play()
+                    _play_with_spinner(ui)
                 st.rerun()
             if st.button("Reset", width="stretch"):
                 ui.reset()
@@ -485,11 +529,23 @@ def render_app() -> None:
                     ui.dismiss_teach()
                 ui.step_once()
                 st.rerun()
-            if st.button("Start", width="stretch", help="Reset + deploy + run"):
-                ui.start()
+            if st.button(
+                "Start",
+                width="stretch",
+                help="Reset, deploy for the selected mode, then run",
+            ):
+                _start_with_spinner(ui)
                 st.rerun()
-        if st.button("Compare modes", width="stretch"):
-            with st.spinner("Running none / random / GA…"):
+        if st.button(
+            "Compare modes",
+            width="stretch",
+            help="Re-sim none / random / GA on this seed (~30–90 s on windy)",
+        ):
+            _sync_teach_from_widget(ui)
+            with st.spinner(
+                "Comparing none / random / GA on this seed "
+                f"(GA pop={ui.ga_pop_size}, gens={ui.ga_generations})…"
+            ):
                 ui.compare_all()
             st.rerun()
 
@@ -498,8 +554,9 @@ def render_app() -> None:
         sc_idx = scenarios.index(ui.scenario_id) if ui.scenario_id in scenarios else 0
         new_sc = st.selectbox("Scenario", scenarios, index=sc_idx)
         if new_sc != ui.scenario_id:
+            # Load in-place; avoid early rerun so sidebar widgets stay mounted.
             ui.load_scenario(new_sc)
-            st.rerun()
+            ui.compare.clear()
 
         mode_labels = {
             InterventionMode.NONE: "none",
@@ -514,6 +571,8 @@ def render_app() -> None:
             horizontal=True,
         )
         if mode_choice != ui.mode:
+            # Do not st.rerun() here — that unmounts widgets below (teach
+            # checkbox) mid-run and was flipping Teach pauses back on.
             ui.set_mode(mode_choice)
 
         k = st.slider("K (budget)", 0, 24, int(ui.k))
@@ -544,8 +603,13 @@ def render_app() -> None:
         show_dep = st.checkbox("Deploy outlines", value=ui.show_deployments)
         ui.show_risk = bool(show_risk)
         ui.show_deployments = bool(show_dep)
-        teach_on = st.checkbox("Teach pauses", value=ui.teach_enabled)
-        ui.set_teach_enabled(teach_on)
+        teach_on = st.checkbox(
+            "Teach pauses",
+            key="teach_pauses",
+            persist_state="session",
+            help="Pause with a short explanation after deploy / barrier hit / compare",
+        )
+        ui.set_teach_enabled(bool(teach_on))
 
         with st.expander("Ignition", expanded=False):
             w, h = int(ui.sim.width), int(ui.sim.height)
@@ -555,7 +619,7 @@ def render_app() -> None:
                 ui.add_ignition(int(ix), int(iy))
                 st.rerun()
 
-        with st.expander("Try this", expanded=False):
+        with st.expander("Try this", expanded=True):
             for preset in TRY_PRESETS:
                 label = preset.label
                 if ui.last_preset_id == preset.id:
@@ -566,43 +630,53 @@ def render_app() -> None:
                     help=preset.tip,
                     width="stretch",
                 ):
-                    with st.spinner(f"Loading {preset.label}…"):
+                    _sync_teach_from_widget(ui)
+                    label_spin = preset.label
+                    with st.spinner(f"Loading {label_spin}…"):
+                        if preset.mode is InterventionMode.GA:
+                            ui.ga_pop_size = _UI_GA_POP
+                            ui.ga_generations = _UI_GA_GENS
                         ui.apply_preset(preset.id)
                     st.rerun()
 
-        tip_box = st.expander(
-            "Tips",
-            expanded=False,
-            key="tips_exp",
-            on_change="rerun",
-        )
-        if tip_box.open:
-            with tip_box:
-                tip = ui.current_onboarding()
-                if tip is None:
-                    ui.onboarding_index = 0
-                    tip = ONBOARDING_TIPS[0]
-                ui.show_onboarding = True
-                st.markdown(
-                    f"**{ui.onboarding_index + 1}/{len(ONBOARDING_TIPS)} — {tip.title}**"
-                )
-                st.caption(tip.body)
-                b1, b2 = st.columns(2)
-                with b1:
-                    if st.button("Next", key="tip_next", width="stretch"):
-                        ui.next_onboarding()
-                        st.rerun()
-                with b2:
-                    if st.button("Skip", key="tip_skip", width="stretch"):
-                        ui.skip_onboarding()
-                        st.rerun()
-        else:
-            ui.show_onboarding = False
+        # Tips are read-only help — never freeze the CA via show_onboarding.
+        tip_box = st.expander("Tips", expanded=False, key="tips_exp")
+        with tip_box:
+            tip_i = int(st.session_state.get("tips_i", 0)) % len(ONBOARDING_TIPS)
+            tip = ONBOARDING_TIPS[tip_i]
+            st.markdown(f"**{tip_i + 1}/{len(ONBOARDING_TIPS)} — {tip.title}**")
+            st.caption(tip.body)
+            b1, b2 = st.columns(2)
+            with b1:
+                if st.button("Next", key="tip_next", width="stretch"):
+                    st.session_state.tips_i = (tip_i + 1) % len(ONBOARDING_TIPS)
+                    st.rerun()
+            with b2:
+                if st.button("Reset tips", key="tip_reset", width="stretch"):
+                    st.session_state.tips_i = 0
+                    st.rerun()
 
         w, h = int(ui.sim.width), int(ui.sim.height)
         st.caption(f"{w}×{h} · `{ui.status}` · {ui.mode.value}")
 
-    # ---- main: dominant map + slim stats column ------------------------
+    # Live fragment only while playing — avoids full-page sleep/rerun flicker.
+    if ui.running and ui.active_teach is None and not ui.show_onboarding:
+        _render_main_panel_live(ui)
+    else:
+        _draw_main_panel(ui)
+
+
+@st.fragment(run_every=timedelta(seconds=_TICK_SEC))
+def _render_main_panel_live(ui: UISession) -> None:
+    """Tick CA inside a fragment so the sidebar does not rebuild every frame."""
+    ui.step()
+    _draw_main_panel(ui)
+    if not ui.running or ui.active_teach is not None:
+        st.rerun()
+
+
+def _draw_main_panel(ui: UISession) -> None:
+    """Map + live stats + compare table (shared by live and paused paths)."""
     if ui.active_teach is not None:
         teach = ui.active_teach
         st.info(teach.body, icon=":material/school:", title=teach.title)
@@ -610,7 +684,6 @@ def render_app() -> None:
             ui.dismiss_teach()
             st.rerun()
 
-    # Map-first landscape column + readable stats/compare.
     map_col, side_col = st.columns([2.7, 1.0], gap="medium")
 
     burned = ui.burned_percent()
@@ -645,14 +718,15 @@ def render_app() -> None:
 
     with side_col:
         counts = ui.sim.counts()
-        st.metric("Step", int(stats.get("step", ui.sim.step_index)))
+        # Prefer live step_index so the metric matches the map caption.
+        st.metric("Step", int(ui.sim.step_index))
         st.metric("Burning", int(counts.get("burning", 0)))
         st.metric("Burned %", f"{burned:.1f}")
         st.metric("K used", int(stats["resources_used"]))
 
         st.markdown('<div class="fg-side-title">Compare</div>', unsafe_allow_html=True)
         if not ui.compare:
-            st.caption("Run **Compare modes** in the sidebar.")
+            st.caption("Run **Compare modes** (~30–90 s on windy).")
         else:
             rows: list[dict[str, Any]] = []
             for row in ui.compare_table():
@@ -662,8 +736,9 @@ def render_app() -> None:
                         "mode": row["mode"],
                         "burn%": round(row["burned_fraction"] * 100, 1),
                         "prot%": round(row["protected_fraction"] * 100, 1),
-                        "K": row["resources_used"],
-                        "t": "—" if ct is None else ct,
+                        "K": int(row["resources_used"]),
+                        # Always str so Arrow never sees mixed int/str in column t.
+                        "t": "—" if ct is None else str(int(ct)),
                     }
                 )
             st.dataframe(rows, hide_index=True, width="stretch", height=180)
@@ -678,12 +753,10 @@ def render_app() -> None:
                     "GA vs random",
                     _fmt_delta(float(deltas["ga_vs_random_burned_pp"])),
                 )
-                st.caption(f"Best: **{deltas['best_mode']}**")
-
-    if ui.running and ui.active_teach is None and not ui.show_onboarding:
-        time.sleep(_TICK_SEC)
-        ui.step()
-        st.rerun()
+                st.caption(
+                    f"Best: **{deltas['best_mode']}** · single-seed live run "
+                    "(Stage 7 suite owns the spoken means)"
+                )
 
 
 def main() -> None:

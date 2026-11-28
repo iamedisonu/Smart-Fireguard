@@ -289,6 +289,19 @@ def test_random_deploy_emits_teach_pause():
     assert s.active_teach.kind == "random_deploy"
 
 
+def test_set_mode_clears_stale_deploy_teach():
+    s = UISession(scenario_id="ca_calm_small")
+    s.set_k(5)
+    s.teach_enabled = True
+    s.set_mode(InterventionMode.RANDOM)
+    s.start()
+    assert s.active_teach is not None
+    assert s.active_teach.kind == "random_deploy"
+    s.set_mode(InterventionMode.GA)
+    assert s.active_teach is None
+    assert s.mode is InterventionMode.GA
+
+
 def test_barrier_hit_teach_pause():
     s = UISession(scenario_id="ca_calm_small")
     s.teach_enabled = True
