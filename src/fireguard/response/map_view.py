@@ -36,6 +36,15 @@ def incident_svg(session: ResponseSession, prediction: Forecast, *, selected: st
             paths.setdefault(opacity, []).append(f'M{x*sx} {y*sy}h{sx}v{sy}h{-sx}z')
         for opacity, patches in paths.items():
             parts.append(f'<path d="{"".join(patches)}" fill="#e7af53" opacity="{opacity}"/>')
+    # Watered layer above forecast so hose work stays visible on the map.
+    if session.watered_cells:
+        wet = ''.join(f'M{x*sx} {y*sy}h{sx}v{sy}h{-sx}z'
+                      for x, y in session.watered_cells if x >= 5)
+        if wet:
+            parts.append(
+                f'<path d="{wet}" fill="#2f9ac0" fill-opacity=".72" stroke="#145f78" '
+                f'stroke-width="0.8"><title>Crew-watered cells</title></path>'
+            )
     for road in session.mapped_roads():
         coords = ' '.join(f'{point(c)[0]},{point(c)[1]}' for c in road.points)
         closed = road.name in session.closures
@@ -83,10 +92,47 @@ def incident_svg(session: ResponseSession, prediction: Forecast, *, selected: st
         ex,ey = point(destination)
         parts.append(f'<g data-destination="true"><circle cx="{ex}" cy="{ey}" r="13" fill="#ffffff" stroke="#167b98" stroke-width="2"/><path d="M{ex-5} {ey-5}l10 10m0-10l-10 10" stroke="#167b98" stroke-width="2"/><text x="{ex}" y="{ey+27}" text-anchor="middle" fill="#176b80" font-size="12">Crew end</text></g>')
     cx,cy = point(session.crew_position)
-    color = '#bd5c42' if session.crew_status == 'Blocked' else '#6553a1'
-    parts.append(f'<g data-crew="true"><title>Simulated crew · {escape(session.crew_status)}</title><circle cx="{cx}" cy="{cy}" r="17" fill="#ffffff" fill-opacity=".8"/><rect x="{cx-12}" y="{cy-7}" width="24" height="14" rx="3" fill="{color}"/><rect x="{cx+3}" y="{cy-5}" width="6" height="6" fill="#ffffff"/><circle cx="{cx-6}" cy="{cy+8}" r="3" fill="#34434b"/><circle cx="{cx+7}" cy="{cy+8}" r="3" fill="#34434b"/></g>')
+    if session.crew_status == 'Blocked':
+        color = '#bd5c42'
+    elif session.crew_status in ('Watering', 'Watered'):
+        color = '#2f7f9c'
+    else:
+        color = '#6553a1'
+    hose = ''
+    if session.crew_status == 'Watering':
+        reach = (session.water_radius + 0.5) * sx
+        hose = (
+            f'<circle cx="{cx}" cy="{cy}" r="{reach}" fill="#5ec4e6" fill-opacity=".18" '
+            f'stroke="#1f7a96" stroke-width="2" stroke-dasharray="4 3"/>'
+            f'<path d="M{cx+10} {cy} Q{cx+28} {cy-14} {cx+36} {cy-4} '
+            f'Q{cx+28} {cy+10} {cx+10} {cy}" fill="#6eb8d4" fill-opacity=".7"/>'
+            f'<rect x="{cx+18}" y="{cy-36}" width="92" height="22" rx="5" fill="#ffffff" stroke="#1f7a96"/>'
+            f'<text x="{cx+64}" y="{cy-21}" text-anchor="middle" fill="#145f78" '
+            f'font-size="12" font-weight="700">Watering</text>'
+        )
+    parts.append(
+        f'<g data-crew="true" data-status="{escape(session.crew_status)}">'
+        f'<title>Simulated crew · {escape(session.crew_status)}'
+        f'{f" · {len(session.watered_cells)} cells watered" if session.watered_cells else ""}'
+        f'</title><circle cx="{cx}" cy="{cy}" r="17" fill="#ffffff" fill-opacity=".8"/>'
+        f'{hose}'
+        f'<rect x="{cx-12}" y="{cy-7}" width="24" height="14" rx="3" fill="{color}"/>'
+        f'<rect x="{cx+3}" y="{cy-5}" width="6" height="6" fill="#ffffff"/>'
+        f'<circle cx="{cx-6}" cy="{cy+8}" r="3" fill="#34434b"/>'
+        f'<circle cx="{cx+7}" cy="{cy+8}" r="3" fill="#34434b"/></g>'
+    )
     parts.append(f'<path d="M130 {h-37}v7h100v-7" fill="none" stroke="#637c83" stroke-width="2"/><text x="130" y="{h-12}" fill="#637c83" font-size="11">{distance_label(5*session.feet_per_cell)} · demo scale</text>')
-    parts.append('<rect x="124" y="12" width="440" height="28" rx="5" fill="#ffffff" fill-opacity=".88"/><circle cx="140" cy="26" r="4" fill="#e76e46"/><text x="150" y="30" fill="#526565" font-size="12">Fire</text><circle cx="199" cy="26" r="4" fill="#e7af53"/><text x="209" y="30" fill="#526565" font-size="12">Model spread</text><path d="M310 26h17" stroke="#167b98" stroke-width="3"/><text x="333" y="30" fill="#526565" font-size="12">Route</text><path d="M390 26h14" stroke="#6553a1" stroke-width="4"/><text x="410" y="30" fill="#526565" font-size="12">Crew</text><text x="472" y="30" fill="#357a9b" font-size="14">✚</text><text x="490" y="30" fill="#526565" font-size="12">Hydrant</text>')
+    parts.append(
+        '<rect x="124" y="12" width="520" height="28" rx="5" fill="#ffffff" fill-opacity=".88"/>'
+        '<circle cx="140" cy="26" r="4" fill="#e76e46"/><text x="150" y="30" fill="#526565" font-size="12">Fire</text>'
+        '<circle cx="199" cy="26" r="4" fill="#e7af53"/><text x="209" y="30" fill="#526565" font-size="12">Model spread</text>'
+        '<path d="M310 26h17" stroke="#167b98" stroke-width="3"/><text x="333" y="30" fill="#526565" font-size="12">Route</text>'
+        '<path d="M390 26h14" stroke="#6553a1" stroke-width="4"/><text x="410" y="30" fill="#526565" font-size="12">Crew</text>'
+        '<rect x="458" y="22" width="10" height="10" fill="#4f9fbf" fill-opacity=".7"/>'
+        '<text x="472" y="30" fill="#526565" font-size="12">Watered</text>'
+        '<text x="540" y="30" fill="#357a9b" font-size="14">✚</text>'
+        '<text x="556" y="30" fill="#526565" font-size="12">Hydrant</text>'
+    )
     angle = math.radians(session.sim.params.wind_direction_deg)
     cx,cy = w-94,54
     if session.sim.params.wind_speed:

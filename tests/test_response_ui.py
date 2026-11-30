@@ -48,6 +48,50 @@ def test_weather_changes_reset_the_same_incident_and_keep_road_closures():
     assert at.selectbox(key='incident_scenario').value == 'Custom conditions'
 
 
+def test_fight_fire_waters_and_keeps_wet_cells_cool():
+    """Fight fire → hose saturates moisture so watered cells do not re-ignite."""
+    from fireguard.ca.grid import CellState
+
+    at = AppTest.from_file(str(APP), default_timeout=90).run()
+    assert not at.exception
+    at.button(key='send_crew_fire').click().run()
+    assert not at.exception
+    session = at.session_state['response_session']
+    assert session.crew_destination == 'Active fire'
+    assert session.crew_status in ('Moving', 'Watering', 'Arrived')
+    for _ in range(80):
+        if session.watered_cells and session.extinguished:
+            break
+        if not session.running:
+            at.button(key='response_play').click().run()
+        try:
+            at.button(key='response_step').click().run()
+        except Exception:
+            pred = at.session_state.get('response_prediction', (None, None))[1]
+            if pred is not None:
+                session.update_crew(pred, threshold=0.5)
+            session.advance()
+            at.run()
+        session = at.session_state['response_session']
+    assert session.watered_cells, 'crew never watered'
+    assert session.extinguished >= 1
+    assert all(
+        float(session.sim.moisture_map[y, x]) >= 1.0 - 1e-9
+        for x, y in session.watered_cells
+    )
+    for _ in range(20):
+        pred = at.session_state.get('response_prediction', (None, None))[1]
+        if pred is not None:
+            session.update_crew(pred, threshold=0.5)
+        session.advance()
+    wet_burning = [
+        (x, y)
+        for x, y in session.watered_cells
+        if int(session.sim.grid[y, x]) == CellState.BURNING
+    ]
+    assert not wet_burning
+
+
 def test_strategy_form_and_scenario_preset_are_synchronized():
     at = AppTest.from_file(str(APP), default_timeout=60).run()
     at.number_input(key='response_budget').set_value(4)

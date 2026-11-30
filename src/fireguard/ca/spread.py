@@ -41,9 +41,13 @@ def ignition_probability(
     """Alexandridis-style p_burn clipped to [0, 1], with moisture damping.
 
     p_burn = p_h * (1 + p_veg) * (1 + p_den) * p_w * p_s * p_m
-    where p_m = clip(1 - moisture, 0, 1).
+    where p_m = clip(1 - moisture, 0, 1). Saturated moisture (1.0) — as set by
+    crew hose work — fully blocks new ignition on that cell.
     """
-    p_m = float(moisture_factor(moisture))
+    m = float(moisture)
+    if m >= 1.0 - 1e-12:
+        return 0.0
+    p_m = float(moisture_factor(m))
     raw = (
         float(p_h)
         * (1.0 + float(p_veg))

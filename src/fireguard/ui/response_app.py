@@ -124,7 +124,8 @@ def _data_dialog() -> None:
                    'demo_scale_feet_per_cell':session.feet_per_cell,
                    'assets':[asdict(a) for a in session.assets],
                    'hydrants':[asdict(h) for h in session.hydrants],
-                   'crew':{'start':session.staging,'position':session.crew_position,'destination':session.crew_destination,'target':session.crew_target,'status':session.crew_status},
+                   'crew':{'start':session.staging,'position':session.crew_position,'destination':session.crew_destination,'target':session.crew_target,'status':session.crew_status,
+                           'watered_cells':sorted(session.watered_cells),'extinguished':session.extinguished},
                    'roads':[{'name':r.name,'points':r.points} for r in session.mapped_roads()], 'forecast_horizon':prediction.horizon,
                    'forecast_samples':prediction.samples, 'road_closures':sorted(session.closures),
                    'route_exclusion_runs':st.session_state.get('route_runs',3),
@@ -201,7 +202,8 @@ def render_dashboard() -> None:
             session.running = False
             _data_dialog()
     transport,strategy,lookahead = st.columns([2.3,3,2.8],vertical_alignment='bottom')
-    active_fire = bool(np.any(session.sim.grid == CellState.BURNING)) or session.crew_status in ('Moving','Rerouted')
+    crew_busy = session.crew_status in ('Moving', 'Rerouted', 'Watering')
+    active_fire = bool(np.any(session.sim.grid == CellState.BURNING)) or crew_busy
     with transport:
         with st.container(horizontal=True,gap='xsmall'):
             if st.button('Pause' if session.running else 'Play',key='response_play',
@@ -241,8 +243,8 @@ def render_dashboard() -> None:
 def _live_dashboard(session:ResponseSession,horizon:int,show:bool,threshold:float) -> None:
     session.tick_due()
     _draw_dashboard(session,horizon,show,threshold)
-    if not session.running:
-        st.rerun()
+    # Do not st.rerun() while paused: a full-script rerun every fragment tick
+    # races Streamlit button clicks (Fight fire / Send) and drops dispatches.
 
 
 def _draw_dashboard(session:ResponseSession,horizon:int,show:bool,threshold:float) -> None:
@@ -252,6 +254,9 @@ def _draw_dashboard(session:ResponseSession,horizon:int,show:bool,threshold:floa
     if st.session_state.get('response_selected_asset') not in valid:
         st.session_state['response_selected_asset'] = ranked[0].asset.id
     session.update_crew(prediction,threshold=threshold)
+    # Keep the map "Crew end" pin on the live firefighting standoff (incl. chase).
+    if session.crew_destination == 'Active fire' and session.crew_target is not None:
+        st.session_state['response_custom_target'] = session.crew_target
     selected = st.session_state['response_selected_asset']
     asset = next(a for a in session.assets if a.id == selected)
     water = next((h for h in session.hydrants if h.id == st.session_state.get('response_selected_hydrant')),None)
@@ -259,8 +264,19 @@ def _draw_dashboard(session:ResponseSession,horizon:int,show:bool,threshold:floa
     target_name = f'{water.id} hydrant' if water else asset.name
     custom_target = st.session_state.get('response_custom_target')
     if custom_target is not None:
-        target, target_name = tuple(custom_target), 'Map destination'
-    route = session.route(target,prediction,threshold=threshold)
+        target = tuple(custom_target)
+        # Keep the firefighting label so routing stays tight and the button reads clearly.
+        target_name = (
+            'Active fire' if session.crew_destination == 'Active fire' else 'Map destination'
+        )
+    fight_route = target_name == 'Active fire' or session.crew_destination == 'Active fire'
+    route = session.route(
+        target, prediction, threshold=threshold, approach_fire=fight_route,
+    )
+    # While a fire call is in progress, fall back to the live crew path so the
+    # map keeps a visible route even if a fresh BFS is momentarily blocked.
+    if route is None and fight_route and session.crew_path:
+        route = list(session.crew_path)
     map_col,assets = st.columns([3.2,1],gap='medium')
     with map_col:
         state = 'Playing' if session.running else 'Paused' if np.any(session.sim.grid == CellState.BURNING) else 'Fire out'
@@ -288,24 +304,93 @@ def _draw_dashboard(session:ResponseSession,horizon:int,show:bool,threshold:floa
                     st.button(f'{a.id} · {a.name} · {status}',key=f'asset_{a.id}',width='stretch',
                               type='primary' if a.id == selected else 'secondary',on_click=_select_asset,args=(a.id,))
                     st.caption(f'{a.kind} · ${a.value/1_000_000:.1f}M')
-            st.caption(f'Crew → {target_name} · model route')
-            if route is None:
-                st.badge('No model route',icon=':material/block:',color='orange')
+            fighting = session.crew_destination == 'Active fire'
+            st.caption(
+                f'Crew → {target_name} · model route'
+                + (' · firefighting' if fighting else '')
+            )
+            if route is None and not (fighting and session.crew_path):
+                st.badge('No model route', icon=':material/block:', color='orange')
+            elif route is not None:
+                st.badge(
+                    distance_label(route_length(route) * session.feet_per_cell),
+                    icon=':material/route:',
+                    color='blue',
+                )
+            fire_target = session.fire_approach_target(prediction, threshold=threshold)
+            remaining = ''
+            if session.crew_path and len(session.crew_path) > 1:
+                remaining = distance_label(
+                    route_length(session.crew_path) * session.feet_per_cell
+                )
+            status_bits = [f'Simulated crew · {session.crew_status}']
+            if remaining and session.crew_status in ('Moving', 'Rerouted'):
+                status_bits.append(f'{remaining} remaining')
+            if session.watered_cells:
+                status_bits.append(f'{len(session.watered_cells)} cells watered')
+            if session.extinguished:
+                status_bits.append(f'{session.extinguished} flames out')
+            st.text(' · '.join(status_bits))
+            if session.crew_status == 'Watering':
+                st.badge('Watering fire zone', icon=':material/water_drop:', color='blue')
+            elif session.crew_status == 'Watered':
+                st.badge('Area watered', icon=':material/check:', color='green')
+
+            # Ordinary destination: selected hydrant, else selected asset.
+            # (Map pin from Edit→Crew end uses custom_target when not fighting.)
+            send_dest = water.cell if water else asset.cell
+            send_name = f'{water.id} hydrant' if water else asset.name
+            if custom_target is not None and not fighting:
+                send_dest, send_name = tuple(custom_target), 'Map destination'
+            send_route = session.route(send_dest, prediction, threshold=threshold)
+            if send_name.endswith('hydrant'):
+                send_label = f'Send → {send_name}'
+            elif send_name == 'Map destination':
+                send_label = 'Send → map pin'
             else:
-                st.badge(distance_label(route_length(route)*session.feet_per_cell),icon=':material/route:',color='blue')
-            with st.container(horizontal=True,gap='xsmall'):
-                st.button('Move crew',icon=':material/fire_truck:',disabled=route is None,key='send_crew',
-                          on_click=_dispatch_crew,args=(target,target_name,prediction,threshold))
-                with st.popover('Hydrants',icon=':material/water_drop:'):
-                    st.caption('Demo hydrants · supply unverified')
-                    for hydrant in session.hydrants:
-                        access = session.route(hydrant.cell,prediction,threshold=threshold)
-                        if st.button(f'{hydrant.id} · {"Route available" if access else "Blocked"}',key=f'hydrant_{hydrant.id}',width='stretch'):
-                            st.session_state['response_selected_hydrant'] = hydrant.id
-                            st.session_state.pop('response_custom_target',None)
-                            st.rerun()
-            remaining = distance_label(route_length(session.crew_path)*session.feet_per_cell) if session.crew_path else ''
-            st.caption(f'Simulated crew · {session.crew_status}' + (f' · {remaining} remaining' if remaining else ''))
+                send_label = f'Send → {send_name.split()[0]}'
+            fight_label = (
+                'Keep fighting'
+                if fighting and session.crew_status in ('Moving', 'Rerouted', 'Watering')
+                else 'Fight fire'
+            )
+            with st.container(horizontal=True, gap='xsmall'):
+                if st.button(
+                    send_label,
+                    icon=':material/fire_truck:',
+                    disabled=send_route is None,
+                    key='send_crew',
+                ):
+                    st.session_state.pop('response_custom_target', None)
+                    if water is None:
+                        st.session_state.pop('response_selected_hydrant', None)
+                    _dispatch_crew(send_dest, send_name, prediction, threshold)
+                    st.rerun()
+                if st.button(
+                    fight_label,
+                    icon=':material/local_fire_department:',
+                    disabled=fire_target is None,
+                    key='send_crew_fire',
+                    type='primary',
+                ):
+                    _dispatch_to_fire(prediction, threshold)
+                    st.rerun()
+            st.caption(
+                'Fight fire → nearest safe road, then water the flame. '
+                'Send → selected asset, hydrant, or map pin.'
+            )
+            with st.popover('Hydrants', icon=':material/water_drop:'):
+                st.caption('Demo hydrants · supply unverified · pick one, then Send')
+                for hydrant in session.hydrants:
+                    access = session.route(hydrant.cell, prediction, threshold=threshold)
+                    if st.button(
+                        f'{hydrant.id} · {"Route available" if access else "Blocked"}',
+                        key=f'hydrant_{hydrant.id}',
+                        width='stretch',
+                    ):
+                        st.session_state['response_selected_hydrant'] = hydrant.id
+                        st.session_state.pop('response_custom_target', None)
+                        st.rerun()
 
 
 def _set_map_mode(mode: str) -> None:
@@ -316,9 +401,21 @@ def _set_map_mode(mode: str) -> None:
 def _dispatch_crew(target, name: str, prediction: Forecast, threshold: float) -> None:
     session = _session()
     st.session_state['response_map_mode'] = 'Inspect'
-    session.send_crew(target,name,prediction,threshold=threshold)
-    if session.crew_status == 'Moving' and not session.running:
+    session.send_crew(target, name, prediction, threshold=threshold)
+    if session.crew_status in ('Moving', 'Watering') and not session.running:
         session.toggle_playback()
+
+
+def _dispatch_to_fire(prediction: Forecast, threshold: float) -> None:
+    session = _session()
+    approach = session.fire_approach_target(prediction, threshold=threshold)
+    if approach is None:
+        st.toast('No safe road near the active fire', icon=':material/block:')
+        return
+    target, name = approach
+    st.session_state.pop('response_selected_hydrant', None)
+    st.session_state['response_custom_target'] = target
+    _dispatch_crew(target, name, prediction, threshold)
 
 
 def _map_event() -> None:

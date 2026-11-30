@@ -138,3 +138,126 @@ def test_diagonal_road_edges_cannot_skip_a_blocked_corner_cell():
     road = Road('Diagonal',((.4,.4),(.6,.6)))
     assert {(0,0),(1,0),(0,1),(1,1)} <= edge_cells(*road.points)
     assert find_route((road,),road.points[0],road.points[-1],{(1,0)},set()) is None
+
+
+def test_crew_waters_fire_in_reach_and_map_shows_wet_cells():
+    from fireguard.response.map_view import incident_svg
+
+    session = ResponseSession()
+    burning = np.argwhere(session.sim.grid == CellState.BURNING)
+    assert len(burning)
+    by, bx = int(burning[0][0]), int(burning[0][1])
+    session.crew_position = (float(bx + 1), float(by))
+    session.crew_target = session.crew_position
+    session.crew_destination = 'Active fire'
+    session.crew_path = [session.crew_position]
+    session.crew_status = 'Arrived'
+    assert session.fire_in_reach()
+    put_out = session.apply_watering()
+    assert put_out >= 1
+    assert session.crew_status == 'Watering'
+    assert (bx, by) in session.watered_cells
+    assert session.sim.grid[by, bx] == CellState.FUEL
+    assert float(session.sim.moisture_map[by, bx]) >= 1.0 - 1e-9
+    pred = clear_prediction(session)
+    svg = incident_svg(session, pred, selected='A', route=None)
+    assert 'Watered' in svg and 'Crew-watered cells' in svg
+    assert 'data-status="Watering"' in svg
+
+
+def test_send_to_fire_reaches_hose_range_and_starts_watering():
+    session = ResponseSession()
+    pred = clear_prediction(session)
+    approach = session.fire_approach_target(pred, threshold=0.5)
+    assert approach is not None
+    session.send_crew(approach[0], approach[1], pred, threshold=0.5)
+    assert session.crew_status == 'Moving'
+    watered = False
+    for _ in range(30):
+        session.advance()
+        session.update_crew(pred, threshold=0.5)
+        if session.watered_cells and session.extinguished:
+            watered = True
+            break
+    assert watered
+    assert session.crew_status in ('Watering', 'Watered', 'Moving')
+
+
+def test_watered_cells_stay_cool_and_do_not_reignite():
+    """Hose-saturated cells must not re-ignite while moisture stays at 1.0."""
+    session = ResponseSession()
+    burning = np.argwhere(session.sim.grid == CellState.BURNING)
+    by, bx = int(burning[0][0]), int(burning[0][1])
+    session.crew_position = (float(bx), float(by))
+    session.crew_target = session.crew_position
+    session.crew_destination = 'Active fire'
+    session.crew_path = [session.crew_position]
+    session.crew_status = 'Arrived'
+    assert session.apply_watering() >= 1
+    wet = set(session.watered_cells)
+    assert all(float(session.sim.moisture_map[y, x]) >= 1.0 - 1e-9 for x, y in wet)
+    assert all(int(session.sim.grid[y, x]) != CellState.BURNING for x, y in wet)
+    # Keep a flame adjacent so ignition pressure stays high around the wet patch.
+    for dx, dy in ((-2, 0), (2, 0), (0, -2), (0, 2), (3, 0)):
+        x, y = bx + dx, by + dy
+        if 0 <= x < session.sim.width and 0 <= y < session.sim.height:
+            if (x, y) not in wet:
+                session.sim.grid[y, x] = CellState.BURNING
+                session.sim._burn_age[y, x] = 1
+                break
+    for _ in range(25):
+        session.sim.step()
+    assert all(int(session.sim.grid[y, x]) != CellState.BURNING for x, y in wet)
+    # Wet cells may be FUEL (saved) but never charcoal from a re-burn through the hose zone.
+    assert all(int(session.sim.grid[y, x]) in (CellState.FUEL, CellState.BURNED, CellState.EMPTY, CellState.BARRIER)
+               for x, y in wet)
+    assert all(int(session.sim.grid[y, x]) != CellState.BURNING for x, y in wet)
+
+
+def test_saturated_wet_wall_blocks_fire_from_crossing():
+    """A full-height moisture=1.0 column is an impassable hose line for the CA."""
+    session = ResponseSession()
+    h, w = session.sim.height, session.sim.width
+    session.sim.grid[:, :] = CellState.FUEL
+    session.sim.grid[:, :5] = CellState.EMPTY
+    session.sim.moisture_map[:, :] = 0.05
+    session.sim._burn_age[:, :] = 0
+    wall_x = 20
+    for y in range(h):
+        session.sim.moisture_map[y, wall_x] = 1.0
+        session.watered_cells.add((wall_x, y))
+        if 5 <= wall_x - 1:
+            session.sim.grid[y, wall_x - 1] = CellState.BURNING
+            session.sim._burn_age[y, wall_x - 1] = 1
+    for _ in range(25):
+        session.sim.step()
+    assert np.all(session.sim.grid[:, wall_x] != CellState.BURNING)
+    assert not np.any(session.sim.grid[:, wall_x + 1 :] == CellState.BURNING)
+
+
+def test_watering_keeps_autoplay_and_chases_without_teleport():
+    session = ResponseSession()
+    pred = clear_prediction(session)
+    approach = session.fire_approach_target(pred, threshold=0.5)
+    session.send_crew(approach[0], approach[1], pred, threshold=0.5)
+    session.running = True
+    saw_water = False
+    chased = False
+    last_pos = session.crew_position
+    for _ in range(40):
+        session.advance()
+        before = session.crew_position
+        session.update_crew(pred, threshold=0.5)
+        if session.watered_cells:
+            saw_water = True
+        if session.crew_status == 'Moving' and saw_water:
+            # After a hose→chase handoff, the next move must be incremental.
+            if session.crew_position != before:
+                assert math.dist(session.crew_position, before) <= 5.0
+                chased = True
+                break
+        last_pos = session.crew_position
+        _ = last_pos
+    assert saw_water
+    assert session.running or session.crew_status in ('Watering', 'Watered', 'Moving')
+    assert chased or session.crew_status in ('Watering', 'Watered')

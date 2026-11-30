@@ -13,7 +13,9 @@ from fireguard.ca.grid import CellState
 from fireguard.ca.spread import WildfireCA, simulation_from_scenario
 from fireguard.ga.evolve import GAConfig, evolve
 from fireguard.ga.chromosome import random_chromosome
-from fireguard.response.roads import Point, Road, cell_at, demo_roads, find_route, with_access_roads, road_cells
+from fireguard.response.roads import (
+    Point, Road, cell_at, demo_roads, find_route, with_access_roads, road_cells, route_length,
+)
 
 Cell = tuple[int, int]
 
@@ -149,15 +151,27 @@ def rank_assets(assets: tuple[Asset, ...], sim: WildfireCA, prediction: Forecast
     return sorted(rows, key=lambda r: (-r.score, r.status in ('Lost', 'Burning'), r.asset.id))
 
 
-def route_hazards(sim: WildfireCA, prediction: Forecast, *, threshold: float = 0.5) -> set[Cell]:
-    """Current burned/fire + one-cell buffer, and forecast exposure threshold."""
+def route_hazards(sim: WildfireCA, prediction: Forecast, *, threshold: float = 0.5,
+                  tight: bool = False) -> set[Cell]:
+    """Cells crews should avoid.
+
+    Default: burned/fire plus a one-cell buffer, and forecast exposure.
+    ``tight=True`` (firefighting approach): only the burning/burned cells
+    themselves, so a crew can stand just outside the flame and hose it.
+    """
     if not 0 < threshold <= 1:
         raise ValueError('threshold must be in (0, 1]')
     blocked: set[Cell] = set()
-    for y, x in np.argwhere((sim.grid == CellState.BURNING) | (sim.grid == CellState.BURNED)):
-        blocked.update((int(x) + dx, int(y) + dy)
-                       for dx in (-1, 0, 1) for dy in (-1, 0, 1))
-    blocked.update((int(x), int(y)) for y, x in np.argwhere(prediction.probability >= threshold))
+    fire = (sim.grid == CellState.BURNING) | (sim.grid == CellState.BURNED)
+    for y, x in np.argwhere(fire):
+        x_i, y_i = int(x), int(y)
+        if tight:
+            blocked.add((x_i, y_i))
+        else:
+            blocked.update((x_i + dx, y_i + dy)
+                           for dx in (-1, 0, 1) for dy in (-1, 0, 1))
+    if not tight:
+        blocked.update((int(x), int(y)) for y, x in np.argwhere(prediction.probability >= threshold))
     return blocked
 
 
@@ -211,6 +225,14 @@ class ResponseSession:
     motion_tick: int = 0
     feet_per_cell: float = 100.0
     staging: Point = STAGING
+    watered_cells: set[Cell] = field(default_factory=set)
+    water_radius: int = 2
+    # Saturated moisture → p_m = 0 in the CA, so wet cells cannot re-ignite.
+    water_moisture: float = 1.0
+    # Outer soak ring (radius + soak_extra) slows flanking without full extinguish.
+    soak_extra: int = 1
+    soak_moisture: float = 0.75
+    extinguished: int = 0
 
     def __post_init__(self) -> None:
         self.sim = simulation_from_scenario(self.scenario)
@@ -245,6 +267,8 @@ class ResponseSession:
         self.crew_status = 'At staging'
         self.crew_step = 0
         self.motion_tick = 0
+        self.watered_cells = set()
+        self.extinguished = 0
 
     def mapped_roads(self) -> tuple[Road, ...]:
         return with_access_roads(tuple(a.cell for a in self.assets))
@@ -287,35 +311,215 @@ class ResponseSession:
         self.staging = origin
         self.reset()
 
+    def _fighting_fire(self) -> bool:
+        return self.crew_destination == 'Active fire'
+
     def send_crew(self, target: Point, name: str, prediction: Forecast, *, threshold: float = .5) -> None:
-        path = self.route(target,prediction,threshold=threshold)
+        path = self.route(
+            target, prediction, threshold=threshold, approach_fire=(name == 'Active fire'),
+        )
         self.crew_target = target
         self.crew_destination = name
         self.crew_path = path
         self.crew_status = 'Moving' if path and len(path)>1 else 'Arrived' if path else 'Blocked'
         self.crew_step = self.motion_tick
+        if self.crew_status == 'Arrived':
+            self._refresh_watering_status(prediction, threshold=threshold)
+            if self.crew_status == 'Watering':
+                self.apply_watering()
 
     def update_crew(self, prediction: Forecast, *, threshold: float = .5) -> None:
         """Reassess on every interaction; move only on a new simulation step."""
         if self.crew_target is None:
             return
-        path = self.route(self.crew_target,prediction,threshold=threshold)
+        if self.crew_status == 'Watering':
+            # Hose this patch, then chase the next front if fire remains elsewhere.
+            # Keep crew_step aligned so a chase does not teleport on the next tick.
+            self.crew_step = self.motion_tick
+            self.apply_watering()
+            chased = self._refresh_watering_status(prediction, threshold=threshold)
+            if chased and self.running:
+                # Stay in autoplay while driving to the next flame.
+                self.last_tick_at = time.monotonic()
+            return
+        fighting = self._fighting_fire()
+        ablaze = {
+            (int(x), int(y))
+            for y, x in np.argwhere(
+                (self.sim.grid == CellState.BURNING) | (self.sim.grid == CellState.BURNED)
+            )
+        }
+        # If the original standoff burned over, pick a fresh hose-up point.
+        if fighting and self.crew_target is not None and cell_at(self.crew_target) in ablaze:
+            retarget = self.fire_approach_target(prediction, threshold=threshold)
+            if retarget is not None:
+                self.crew_target, self.crew_destination = retarget
+        path = self.route(
+            self.crew_target, prediction, threshold=threshold, approach_fire=fighting,
+        )
+        # Sticky path for fire calls: if a fresh route fails, keep walking the
+        # remaining plan until an actual flame sits on the next cell.
+        if not path and fighting and self.crew_path:
+            sticky = [p for p in self.crew_path if cell_at(p) not in ablaze]
+            if sticky and cell_at(sticky[0]) == cell_at(self.crew_position):
+                path = sticky
+            elif sticky:
+                path = [self.crew_position] + [p for p in sticky if p != self.crew_position]
         changed = self.crew_path is not None and path != self.crew_path
-        elapsed = max(0,self.motion_tick-self.crew_step)
+        elapsed = max(0, self.motion_tick - self.crew_step)
         self.crew_step = self.motion_tick
         if not path:
             self.crew_path = None
-            self.crew_status = 'Blocked'
+            # Still hose if flame is already in reach.
+            if fighting and self.fire_in_reach():
+                self.crew_status = 'Watering'
+                self.crew_path = [self.crew_position]
+                self.apply_watering()
+            else:
+                self.crew_status = 'Blocked'
             return
-        if elapsed and len(path)>1:
-            distance,index = 0.0,0
-            while index+1<len(path) and distance+math.dist(path[index],path[index+1]) <= 2.0*elapsed:
-                distance += math.dist(path[index],path[index+1])
+        # Fire crews drive faster so they can beat the front to hose range.
+        speed = 4.0 if fighting else 2.0
+        if elapsed and len(path) > 1:
+            distance, index = 0.0, 0
+            while (index + 1 < len(path)
+                   and distance + math.dist(path[index], path[index + 1]) <= speed * elapsed):
+                distance += math.dist(path[index], path[index + 1])
                 index += 1
             self.crew_position = path[index]
             path = path[index:]
         self.crew_path = path
-        self.crew_status = 'Arrived' if len(path)==1 else 'Rerouted' if changed else 'Moving'
+        # Start watering as soon as flame is in hose range — no need to kiss the node.
+        if fighting and self.fire_in_reach():
+            self.crew_status = 'Watering'
+            self.crew_path = [self.crew_position]
+            self.apply_watering()
+            return
+        self.crew_status = 'Arrived' if len(path) == 1 else 'Rerouted' if changed else 'Moving'
+        if self.crew_status == 'Arrived':
+            self._refresh_watering_status(prediction, threshold=threshold)
+            if self.crew_status == 'Watering':
+                self.apply_watering()
+
+    def crew_neighborhood(self, *, radius: int | None = None) -> set[Cell]:
+        """Grid cells within Chebyshev distance ``radius`` of the crew."""
+        r = self.water_radius if radius is None else radius
+        cx, cy = cell_at(self.crew_position)
+        cells: set[Cell] = set()
+        for dy in range(-r, r + 1):
+            for dx in range(-r, r + 1):
+                x, y = cx + dx, cy + dy
+                if 0 <= x < self.sim.width and 0 <= y < self.sim.height:
+                    cells.add((x, y))
+        return cells
+
+    def fire_in_reach(self) -> bool:
+        """True when active fire sits inside the watering radius."""
+        neighborhood = self.crew_neighborhood()
+        grid = self.sim.grid
+        return any(int(grid[y, x]) == CellState.BURNING for x, y in neighborhood)
+
+    def _refresh_watering_status(self, prediction: Forecast | None = None,
+                                 *, threshold: float = 0.5) -> bool:
+        """Update Arrived/Watering/Watered. Returns True if a chase retarget fired."""
+        if self.crew_status in ('Moving', 'Rerouted', 'Blocked', 'At staging'):
+            return False
+        if self.fire_in_reach():
+            self.crew_status = 'Watering'
+            return False
+        still_burning = bool(np.any(self.sim.grid == CellState.BURNING))
+        if self._fighting_fire() and still_burning and prediction is not None:
+            nxt = self.fire_approach_target(prediction, threshold=threshold)
+            if nxt is not None and cell_at(nxt[0]) != cell_at(self.crew_position):
+                self.crew_target, self.crew_destination = nxt
+                path = self.route(
+                    self.crew_target, prediction, threshold=threshold, approach_fire=True,
+                )
+                if path:
+                    self.crew_status = 'Moving'
+                    self.crew_path = path
+                    self.crew_step = self.motion_tick
+                    # Keep autoplay alive across hose → drive → hose.
+                    if not self.running and still_burning:
+                        self.running = True
+                        self.last_tick_at = time.monotonic()
+                    return True
+            # No better standoff yet — keep soaking this pad while fire burns elsewhere.
+            if self.watered_cells:
+                self.crew_status = 'Watering'
+                return False
+        if self.watered_cells:
+            self.crew_status = 'Watered'
+        else:
+            self.crew_status = 'Arrived'
+        return False
+
+    def apply_watering(self) -> int:
+        """Cool the local patch: saturate moisture and put out reachable flame.
+
+        Hose core (``water_radius``): moisture → 1.0 (CA ``p_m = 0``, so these
+        cells cannot re-ignite) and any BURNING cell becomes wet FUEL.
+        Outer soak ring: raise moisture toward ``soak_moisture`` to slow flanks.
+        Returns how many burning cells were extinguished this pulse.
+        """
+        if self.crew_status not in ('Arrived', 'Watering', 'Watered'):
+            return 0
+        if not self.fire_in_reach() and self.crew_status != 'Watering':
+            return 0
+        put_out = 0
+        grid = self.sim.grid
+        moist = self.sim.moisture_map
+        level = float(np.clip(self.water_moisture, 0.0, 1.0))
+        soak = float(np.clip(self.soak_moisture, 0.0, 1.0))
+        core = self.crew_neighborhood()
+        outer = self.crew_neighborhood(radius=self.water_radius + max(0, self.soak_extra))
+        for x, y in outer - core:
+            state = int(grid[y, x])
+            if state in (CellState.EMPTY, CellState.BARRIER):
+                continue
+            moist[y, x] = max(float(moist[y, x]), soak)
+        for x, y in core:
+            state = int(grid[y, x])
+            if state == CellState.EMPTY or state == CellState.BARRIER:
+                continue
+            moist[y, x] = max(float(moist[y, x]), level)
+            self.watered_cells.add((x, y))
+            if state == CellState.BURNING:
+                grid[y, x] = CellState.FUEL
+                self.sim._burn_age[y, x] = 0
+                put_out += 1
+        self.extinguished += put_out
+        # Mark watering whenever this pulse touched the fire zone (even if the
+        # last nearby flame was just put out — chase logic runs afterward).
+        if put_out or self.fire_in_reach() or self.watered_cells:
+            self.crew_status = 'Watering'
+        return put_out
+
+    def fire_approach_target(self, prediction: Forecast, *, threshold: float = 0.5
+                             ) -> tuple[Point, str] | None:
+        """Closest routable road node to active fire (standoff for watering)."""
+        burning = [(int(x), int(y)) for y, x in np.argwhere(self.sim.grid == CellState.BURNING)]
+        if not burning:
+            return None
+        nodes = {p for road in self.mapped_roads() for p in road.points}
+        # Tight hazards so approach points next to flame stay eligible.
+        blocked = route_hazards(self.sim, prediction, threshold=threshold, tight=True)
+        blocked.update(tuple(c) for c in self.scenario['nonburnable_cells'])
+        candidates: list[tuple[float, float, Point]] = []
+        for node in nodes:
+            if cell_at(node) in blocked:
+                continue
+            to_fire = min(math.dist(node, fire) for fire in burning)
+            path = find_route(self.mapped_roads(), self.crew_position, node, blocked, self.closures)
+            if not path:
+                continue
+            # Prefer hose-range first (bucket 0), then any closer standoff (bucket 1).
+            bucket = 0 if to_fire <= self.water_radius + 0.75 else 1
+            candidates.append((bucket, to_fire, route_length(path), node))
+        if not candidates:
+            return None
+        candidates.sort()
+        return candidates[0][3], 'Active fire'
 
     def set_scenario(self, name: str) -> None:
         if name not in SCENARIOS:
@@ -333,20 +537,34 @@ class ResponseSession:
     def advance(self, ticks: int = 1) -> None:
         if ticks < 1:
             raise ValueError('ticks must be positive')
+        # Cool first so the CA cannot march through the hose zone this tick,
+        # then step the fire, then mop up anything that reached the rim.
+        if self.crew_status in ('Arrived', 'Watering'):
+            self.apply_watering()
+        elif self.crew_target is not None and self.crew_path is not None and len(self.crew_path) == 1:
+            self.crew_status = 'Arrived'
+            self.apply_watering()
         self.sim.run_until_extinguished(max_steps=ticks)
         self.motion_tick += ticks
-        if not np.any(self.sim.grid == CellState.BURNING) and self.crew_status not in ('Moving','Rerouted'):
+        if self.crew_status in ('Arrived', 'Watering'):
+            self.apply_watering()
+            self.crew_step = self.motion_tick
+        busy = self.crew_status in ('Moving', 'Rerouted', 'Watering')
+        if not np.any(self.sim.grid == CellState.BURNING) and not busy:
             self.running = False
 
     def toggle_playback(self) -> None:
-        active = bool(np.any(self.sim.grid == CellState.BURNING)) or self.crew_status in ('Moving','Rerouted')
+        active = (bool(np.any(self.sim.grid == CellState.BURNING))
+                  or self.crew_status in ('Moving', 'Rerouted', 'Watering'))
         self.running = not self.running and active
         self.last_tick_at = time.monotonic()
 
     def tick_due(self, *, now: float | None = None) -> bool:
         """A control interaction must not count as another animation tick."""
         current = time.monotonic() if now is None else now
-        if not self.running or current - self.last_tick_at < 1.0:
+        # Snappier while the crew is driving or hosing so watering reads clearly.
+        interval = 0.65 if self.crew_status in ('Moving', 'Rerouted', 'Watering') else 1.0
+        if not self.running or current - self.last_tick_at < interval:
             return False
         self.advance()
         self.last_tick_at = current
@@ -398,8 +616,11 @@ class ResponseSession:
         self.comparison = rows
         return rows
 
-    def route(self, target: Point, prediction: Forecast, *, threshold: float = 0.5) -> list[Point] | None:
-        blocked = route_hazards(self.sim, prediction, threshold=threshold)
+    def route(self, target: Point, prediction: Forecast, *, threshold: float = 0.5,
+              approach_fire: bool = False) -> list[Point] | None:
+        blocked = route_hazards(
+            self.sim, prediction, threshold=threshold, tight=approach_fire,
+        )
         blocked.update(tuple(c) for c in self.scenario['nonburnable_cells'])
         return find_route(self.mapped_roads(), self.crew_position, target, blocked, self.closures)
 
