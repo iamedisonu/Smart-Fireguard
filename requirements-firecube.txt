@@ -1,0 +1,7 @@
+# Optional scientific-data pipeline; the dashboard runs with requirements.txt.
+-r requirements.txt
+xarray>=2025.1,<2027
+h5netcdf>=1.6,<2
+h5py>=3.13,<4
+scikit-learn>=1.7,<2
+joblib>=1.4,<2

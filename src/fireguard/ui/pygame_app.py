@@ -301,7 +301,7 @@ def draw_legend(
     sw = 14
     for name, color, tip in LEGEND_ITEMS:
         pygame.draw.rect(screen, color, (x, y + 2, sw, sw), border_radius=2)
-        if name == "Barrier":
+        if name in ("Barrier", "Firebreak"):
             pygame.draw.rect(screen, DEPLOY_OUTLINE, (x, y + 2, sw, sw), width=1)
         if name == "Ignition":
             pygame.draw.circle(screen, color, (x + sw // 2, y + 2 + sw // 2), 5, 1)

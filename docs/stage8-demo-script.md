@@ -2,7 +2,7 @@
 
 **Student:** Edison  
 **Length target:** ~60–90 seconds inside a 5–7 min talk  
-**Date notes written:** 2026-11-27 (America/Chicago)  
+**Updated:** 2026-11-29 (America/Chicago) — unified dashboard\
 **Numbers spoken aloud:** Stage 7 only — windy/dense burned means from `reports/stage7_summary.csv`
 
 ---
@@ -12,8 +12,8 @@
 1. Open Terminal in `~/Desktop/FireGuard AI`  
 2. Activate venv: `source .venv/bin/activate`  
 3. Confirm UI starts: `python -m fireguard.ui` → `http://localhost:8501`  
-4. Streamlit now defaults to **`ca_windy_ridge`**; Teach pauses are **off** (turn on only if you want the lesson banners)  
-5. Optional warm-up: click **Start** once on windy so the first GA later feels familiar  
+4. The single FireGuard dashboard opens on **Wind toward homes**.\
+5. Pre-run GA or the integrated comparison if you need it ready before the talk.\
 6. Have backup video file ready on Desktop / USB / Google Drive  
 7. Have `docs/stage8-slides.md` exported to slides PDF (**still TODO for Dec 4**)  
 8. Quiet notifications; charge laptop; plug in if possible  
@@ -30,35 +30,36 @@ source .venv/bin/activate
 python -m fireguard.ui
 ```
 
-Use the Streamlit browser UI (primary). Do not start with pygame unless Streamlit fails.
+Use the single FireGuard dashboard. See `docs/fireguard-dashboard.md` for its controls.
 
 ### Script (say this while clicking)
 
 **0:00 — Setup (5 s)**  
 “I’ll show the same fire under three strategies: no barriers, random barriers, and the genetic algorithm.”
 
-**0:05 — Scenario (10 s)**  
-- Confirm **`ca_windy_ridge`** (already the Streamlit default). Dense fuel works if you want a harder fire.  
-- “This is a windy synthetic grid. Calm scenarios barely burn, so they don’t show the GA well.”
+**0:05 — Incident map (15 s)**
+- Keep **Wind toward homes**. Point to the ocean, current fire, forecast and valued assets.
+- “These are synthetic assets. Wind and fuel shape the modeled fire outlook.”
 
-**0:15 — None (15–20 s)**  
-- Intervention **none** → **Start** (reset + run). Pause when the wind-driven front is obvious.  
-- Say the Stage 7 mean: “In the offline suite, none burned about **37%** of fuel on windy (0.369).”
+**0:20 — Next priority and route (15 s)**
+- Select an asset. Show its value, exposure, arrival ticks and road approach.
+- “If the forecast blocks access, the app reports no route under those exclusions.”
 
-**0:35 — Random (15–20 s)**  
-- Switch Intervention to **random** → **Start** (K=8). Cyan barriers with white outlines.  
-- “Random still helps, but wasteful. Suite mean burned about **18%** (0.178 ± 0.048), using all 8 barriers.”
+**0:35 — Containment strategies (25–40 s)**
+- Under **Containment strategy**, choose **Random firebreaks** or **GA firebreaks**,
+  then **Apply strategy & restart**. Press **Play** to advance the same map.
+- “The GA evaluates candidate firebreak layouts against the CA, including asset hits.”
+- If GA is already prepared, use **Reset incident** to replay that layout.
 
-**0:55 — GA (20–35 s)**  
-- Switch to **GA** → **Start**. Spinner shows pop=8 / gens=6 (same laptop budget as Stage 7). Expect ~20–35 s on windy.  
-- While it runs: “Fitness re-simulates the CA; lower burned fraction is better.”  
-- When done it auto-plays: “Suite mean burned about **11%** (0.111 ± 0.020). Live compare is one seed — quote the suite, not the live table.”
+**Optional — Integrated comparison**
+- Expand **Compare containment strategies** and press **Compare strategies**.
+- All three use identical starting conditions, weather, seed and applied budget.
+  The comparison pauses playback and preserves the current map. Allow 30–90 s.
 
-**Optional — Compare modes**  
-- Sidebar **Compare modes** builds the none/random/GA table (~30–90 s on windy). Caption says Stage 7 owns the spoken means. Skip live compare if time is tight; use the slide table instead.
-
-**1:15 — Close the demo (5–10 s)**  
-“Same seeds and scenarios offline: GA ranked best on windy and dense. Calm was too mild to separate modes. This is a class demo, not operational advice.”
+**Close the demo**
+“The live coastal case is separate from our original Stage 7 experiment scenarios.
+The saved multi-seed results on the slides describe those offline experiments.
+This is a synthetic class demonstration, not operational dispatch guidance.”
 
 ### If GA is too slow in class
 
@@ -69,7 +70,7 @@ Use the Streamlit browser UI (primary). Do not start with pygame unless Streamli
 
 ## Backup if Streamlit fails
 
-1. Try pygame (optional): `python -m fireguard.ui.pygame_app` only if that entry exists and you practiced it. Prefer playing the **backup video**.  
+1. Play the prepared **backup video** of the same dashboard.\
 2. Or open static charts from `reports/`:
 
 | File | Use |
@@ -92,7 +93,7 @@ Record **once** on your Mac before Dec 4. Keep it under ~2 minutes.
 1. Open **QuickTime Player** → **File → New Screen Recording**  
 2. Select the browser window with Streamlit (or full screen)  
 3. Turn microphone **on** if you want narration; off if you will narrate live over the silent clip  
-4. Click record → run the same live script (windy → none → random → GA)  
+4. Click record → run the same live script (Wind toward homes → assets/routes → random/GA strategy)\
 5. Stop → **File → Export As → 1080p** (or 720p to keep file small)  
 6. Save as e.g. `FireGuardAI-demo-backup.mp4` on Desktop and copy to Google Drive / USB  
 
@@ -110,7 +111,7 @@ Only if QuickTime fails: prop phone, record screen + light narration, AirDrop th
 ### Video content checklist
 
 - [ ] Title spoken or a text slide at start: “FireGuard AI demo — backup”  
-- [ ] Scenario name visible (`ca_windy_ridge` or dense)  
+- [ ] Scenario name visible (Wind toward homes or Dense dry fuel)\
 - [ ] None → Random → GA in that order  
 - [ ] Compare stats visible (burned / protected / resources)  
 - [ ] One honest sentence: class demo; no NIROPS perimeter claim  

@@ -123,6 +123,8 @@ def evolve(
     width = int(scenario["grid_w"])
     height = int(scenario["grid_h"])
     forbidden = [as_cell(c) for c in scenario["ignition_cells"]]
+    forbidden.extend(as_cell(c) for c in scenario.get("nonburnable_cells", []))
+    forbidden.extend(as_cell(c) for c in scenario.get("forbidden_barrier_cells", []))
     pri = [as_cell(c) for c in (priority_cells or ())]
 
     rng = np.random.default_rng(seed)

@@ -561,7 +561,8 @@ class UISession:
             generations=self.ga_generations,
             ca_seed=int(self._scenario["seed"]),
         )
-        result = evolve(self._scenario, seed=self.ga_seed, config=ga_cfg)
+        result = evolve(self._scenario, seed=self.ga_seed, config=ga_cfg,
+                        priority_cells=self.priority_cells)
         chrom = list(result.best_chromosome)
         self.sim.place_barriers(chrom)
         self.deployments = chrom
@@ -645,11 +646,37 @@ class UISession:
         assert self.sim is not None
         return float(self.sim.burned_fraction() * 100.0)
 
+    def housing_snapshot(self) -> dict[str, int]:
+        """Count priority (homes) cells: total / safe / lost / at risk (burning)."""
+        from fireguard.ca.grid import CellState
+
+        cells = list(self.priority_cells or ())
+        total = len(cells)
+        if total == 0 or self.sim is None:
+            return {"total": total, "safe": 0, "lost": 0, "at_risk": 0}
+        grid = self.sim.grid
+        h, w = grid.shape
+        safe = lost = at_risk = 0
+        # priority_cells are (x, y); numpy grid is [row=y, col=x].
+        for x, y in cells:
+            xi, yi = int(x), int(y)
+            if not (0 <= yi < h and 0 <= xi < w):
+                continue
+            st = int(grid[yi, xi])
+            if st == int(CellState.BURNED):
+                lost += 1
+            elif st == int(CellState.BURNING):
+                at_risk += 1
+            else:
+                safe += 1
+        return {"total": total, "safe": safe, "lost": lost, "at_risk": at_risk}
+
     def live_stats(self) -> dict[str, Any]:
         if self.sim is None:
             self.reset()
         assert self.sim is not None
         snap = self.sim.stats()
+        housing = self.housing_snapshot()
         return {
             **snap,
             "mode": self.mode.value,
@@ -665,6 +692,7 @@ class UISession:
             "status": self.status,
             "last_ga_fitness": self.last_ga_fitness,
             "burned_percent": self.burned_percent(),
+            "housing": housing,
             "show_onboarding": self.show_onboarding,
             "onboarding_index": self.onboarding_index,
             "active_teach": None
@@ -713,7 +741,8 @@ class UISession:
                 generations=self.ga_generations,
                 ca_seed=int(sc["seed"]),
             )
-            result = evolve(sc, seed=self.ga_seed + seed_offset, config=ga_cfg)
+            result = evolve(sc, seed=self.ga_seed + seed_offset, config=ga_cfg,
+                            priority_cells=self.priority_cells)
             barriers = list(result.best_chromosome)
             fitness = float(result.best_fitness)
             sim = simulation_from_scenario(sc, barrier_cells=barriers)

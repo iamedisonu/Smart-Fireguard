@@ -17,7 +17,7 @@ FUEL_DENSE = (22, 92, 40)  # deep canopy
 BURNING = (255, 96, 24)  # bright orange-red active fire
 BURNED = (32, 30, 28)  # charcoal ash (near-black, not brown)
 BARRIER = (40, 180, 210)  # cyan-blue firebreak
-PRIORITY = (186, 72, 220)  # magenta-violet priority asset to protect
+PRIORITY = (210, 140, 48)  # warm amber — homes / assets to protect (not purple)
 RISK_TINT = (255, 200, 40)  # ignition-risk overlay on fuel
 DEPLOY_OUTLINE = (255, 255, 255)
 IGNITION_MARK = (255, 36, 36)
@@ -52,10 +52,10 @@ LEGEND: tuple[tuple[str, tuple[int, int, int]], ...] = (
     ("Dense fuel", FUEL_DENSE),
     ("Burning", BURNING),
     ("Burned", BURNED),
-    ("Barrier", BARRIER),
-    ("Priority", PRIORITY),
+    ("Firebreak", BARRIER),
+    ("Homes", PRIORITY),
     ("Wet (moisture)", MOISTURE_WET),
-    ("Empty", EMPTY),
+    ("Clearing / road", EMPTY),
     ("Risk", RISK_TINT),
     ("Ignition", IGNITION_MARK),
 )
@@ -66,10 +66,10 @@ LEGEND_ITEMS: tuple[tuple[str, tuple[int, int, int], str], ...] = (
     ("Dense fuel", FUEL_DENSE, "Deep canopy"),
     ("Burning", BURNING, "Active fire"),
     ("Burned", BURNED, "Charcoal — already consumed"),
-    ("Barrier", BARRIER, "Firebreak — never ignites"),
-    ("Priority", PRIORITY, "Priority asset to protect"),
+    ("Firebreak", BARRIER, "Barrier cells the GA/random mode places"),
+    ("Homes", PRIORITY, "Priority housing cells to keep unburned"),
     ("Wet (moisture)", MOISTURE_WET, "Higher moisture darkens fuel"),
-    ("Empty", EMPTY, "Non-burnable"),
+    ("Clearing / road", EMPTY, "Non-burnable ground (clearings / roads)"),
     ("Risk", RISK_TINT, "Higher ignition chance on fuel"),
     ("Ignition", IGNITION_MARK, "Start cell (red ring)"),
 )

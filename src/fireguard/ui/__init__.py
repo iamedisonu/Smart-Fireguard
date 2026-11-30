@@ -1,8 +1,7 @@
 """Stage 6 UI package.
 
-Primary interactive demo is Streamlit (``streamlit_app``). Headless logic lives
-in ``session.UISession`` so pytest can exercise controls without a browser.
-``pygame_app`` remains optional/legacy for a desktop window.
+The unified Streamlit dashboard is the application. Legacy helpers remain
+importable for model tests; the desktop UI launch flag is retired.
 """
 
 from fireguard.ui.session import (
@@ -77,15 +76,12 @@ def run_streamlit(*, scenario_id: str | None = None, show_onboarding: bool = Tru
 
 
 def main(argv=None):
-    """Default entry: Streamlit. Pass ``--pygame`` for the legacy window."""
+    """Launch the single FireGuard dashboard."""
     import sys
 
     argv = list(sys.argv[1:] if argv is None else argv)
-    if "--pygame" in argv:
-        filtered = [a for a in argv if a != "--pygame"]
-        from fireguard.ui.pygame_app import main as _pygame_main
-
-        return _pygame_main(filtered)
+    if argv:
+        raise SystemExit('The separate desktop interface is retired. Run python -m fireguard.ui to open FireGuard.')
     # Direct ``streamlit run`` is preferred; this path still works for
     # ``python -m fireguard.ui``.
     return run_streamlit()

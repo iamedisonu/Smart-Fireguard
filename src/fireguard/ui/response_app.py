@@ -1,0 +1,406 @@
+"""A compact map and asset view, with explicit synthetic/model provenance."""
+from __future__ import annotations
+
+from dataclasses import asdict
+from datetime import timedelta
+import json
+import hashlib
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import streamlit as st
+
+from fireguard.ca.grid import CellState
+from fireguard.response.map_view import incident_svg
+from fireguard.response.planning import Forecast, ResponseSession, SCENARIOS, STRATEGIES, forecast, rank_assets
+
+from fireguard.response.roads import route_length, distance_label
+from fireguard.ui.incident_map import incident_map
+
+DIRECTIONS = {'East →': 0, 'Southeast ↘': 45, 'South ↓': 90, 'Southwest ↙': 135,
+              'West ←': 180, 'Northwest ↖': 225, 'North ↑': 270, 'Northeast ↗': 315}
+SAMPLES = 6
+
+
+def _session() -> ResponseSession:
+    if 'response_session' not in st.session_state:
+        st.session_state['response_session'] = ResponseSession()
+    return st.session_state['response_session']
+
+
+def _sync_strategy_controls() -> None:
+    session = _session()
+    st.session_state['response_strategy'] = next(k for k,v in STRATEGIES.items() if v == session.strategy)
+    st.session_state['response_budget'] = session.budget
+
+
+def _change_scenario() -> None:
+    session = _session()
+    name = st.session_state['incident_scenario']
+    if name not in SCENARIOS and name != 'Custom conditions':
+        st.session_state['incident_scenario'] = session.scenario_name
+        return
+    if name == 'Custom conditions':
+        return
+    from fireguard.response.planning import coastal_scenario
+    draft = coastal_scenario()
+    draft.update(SCENARIOS[name])
+    st.session_state['response_wind'] = next(k for k,v in DIRECTIONS.items() if v == draft['wind_direction_deg'])
+    st.session_state['response_speed'] = draft['wind_speed']
+    st.session_state['response_moisture'] = draft['moisture']
+
+
+def _apply_weather() -> None:
+    session = _session()
+    name = st.session_state.get('incident_scenario')
+    if name in SCENARIOS:
+        session.set_scenario(name)
+    session.budget = int(st.session_state['response_budget'])
+    session.feet_per_cell = float(st.session_state.get('response_scale',100))
+    session.reset(wind_direction=DIRECTIONS[st.session_state['response_wind']],
+                  wind_speed=st.session_state['response_speed'],
+                  moisture=st.session_state['response_moisture'])
+    from fireguard.response.planning import coastal_scenario
+    expected = coastal_scenario()
+    expected.update(SCENARIOS.get(str(name),{}))
+    custom = any(session.scenario[k] != expected[k] for k in ('wind_direction_deg','wind_speed','moisture'))
+    session.scenario_name = 'Custom conditions' if custom or name not in SCENARIOS else name
+    st.session_state['incident_scenario'] = session.scenario_name
+    _sync_strategy_controls()
+
+
+def _apply_strategy() -> None:
+    label = st.session_state.get('response_strategy')
+    if label not in STRATEGIES:
+        _sync_strategy_controls()
+        return
+    _session().running = False
+    st.session_state['response_pending_strategy'] = STRATEGIES[label]
+
+
+def _select_asset(asset_id: str) -> None:
+    st.session_state['response_selected_asset'] = asset_id
+    st.session_state.pop('response_selected_hydrant',None)
+    st.session_state.pop('response_custom_target',None)
+
+
+def _prediction(session: ResponseSession, horizon: int) -> Forecast:
+    signature = (session.revision, session.sim.step_index, horizon)
+    cached = st.session_state.get('response_prediction')
+    if cached is None or cached[0] != signature:
+        with st.spinner('Updating model…'):
+            cached = (signature, forecast(session.sim, horizon=horizon, samples=SAMPLES))
+            st.session_state['response_prediction'] = cached
+    return cached[1]
+
+
+def _assessment(session: ResponseSession, prediction: Forecast) -> pd.DataFrame:
+    rows = []
+    for risk in rank_assets(session.assets, session.sim, prediction):
+        reached = risk.status in ('Burning', 'Lost')
+        route = session.route(risk.asset.cell, prediction, threshold=st.session_state.get('route_runs',3)/SAMPLES)
+        rows.append({'Asset':risk.asset.name, 'Demo value ($)':risk.asset.value,
+                     'Model state':'Burned' if risk.status == 'Lost' else risk.status,
+                     'Reached runs (of 6)':None if reached else round(risk.probability*prediction.samples),
+                     'Mean arrival (model steps, reached runs)':risk.arrival if risk.status == 'Threatened' else None,
+                     'Model route distance (ft)':round(route_length(route)*session.feet_per_cell) if route else None})
+    return pd.DataFrame(rows)
+
+
+@st.dialog('Model data', width='large', on_dismiss='rerun')
+def _data_dialog() -> None:
+    session = _session()
+    prediction = _prediction(session, int(st.session_state.get('response_horizon',16)))
+    table = _assessment(session, prediction)
+    scenario_tab,science_tab = st.tabs(['Scenario','FireCube ML'])
+    with scenario_tab:
+        st.caption('Synthetic map, asset values and occupancy. Six model runs; no real-time scale or calibrated real-world probability. Routes are not safety-verified.')
+        st.dataframe(table, hide_index=True, width='stretch', column_config={
+            'Demo value ($)':st.column_config.NumberColumn(format='dollar')})
+        st.caption('Priority is a demo score using modeled exposure and synthetic asset attributes. Fuel ignited is the share of starting fuel currently burning or burned.')
+        payload = {'scenario':session.scenario, 'scenario_name':session.scenario_name,
+                   'tick':session.sim.step_index, 'strategy':session.strategy, 'budget':session.budget,
+                   'demo_scale_feet_per_cell':session.feet_per_cell,
+                   'assets':[asdict(a) for a in session.assets],
+                   'hydrants':[asdict(h) for h in session.hydrants],
+                   'crew':{'start':session.staging,'position':session.crew_position,'destination':session.crew_destination,'target':session.crew_target,'status':session.crew_status},
+                   'roads':[{'name':r.name,'points':r.points} for r in session.mapped_roads()], 'forecast_horizon':prediction.horizon,
+                   'forecast_samples':prediction.samples, 'road_closures':sorted(session.closures),
+                   'route_exclusion_runs':st.session_state.get('route_runs',3),
+                   'assessment':json.loads(table.to_json(orient='records')),
+                   'proposed_firebreaks':session.barriers, 'comparison':session.comparison,
+                   'scientific_data':{'firecube':_firecube_report(),'applied_to_street_simulation':False},
+                   'notice':'Synthetic training data. Model steps have no real-world time scale. Values and occupancy are illustrative. Routes are not safety-verified.'}
+        st.download_button('Export JSON', json.dumps(payload,indent=2,allow_nan=False),
+                           file_name='fireguard-assessment.json',mime='application/json',on_click='ignore')
+    with science_tab:
+        _show_firecube_report()
+
+
+@st.dialog('Strategy comparison', width='large', on_dismiss='rerun')
+def _comparison_dialog() -> None:
+    session = _session()
+    st.caption(f'Same initial fire and conditions · budget {session.budget} cells · synthetic model data')
+    if st.button('Run comparison',key='compare_strategies',type='primary'):
+        with st.spinner('Comparing layouts…'):
+            session.compare_strategies()
+    if session.comparison:
+        frame = pd.DataFrame(session.comparison)
+        st.dataframe(frame[['Strategy','Fuel ignited (%)','Assets reached','Demo value reached ($)','Firebreak cells']],
+                     hide_index=True,width='stretch',column_config={
+                         'Demo value reached ($)':st.column_config.NumberColumn(format='dollar')})
+        st.bar_chart(frame.set_index('Strategy')['Fuel ignited (%)'],horizontal=True,color='#c7803d',height=160)
+
+
+def _settings() -> tuple[bool,float]:
+    session = _session()
+    with st.popover('Settings',icon=':material/tune:',disabled=st.session_state.get('response_pending_strategy') is not None):
+        options = list(SCENARIOS) + ['Custom conditions']
+        st.selectbox('Conditions',options,index=None if 'incident_scenario' in st.session_state else 0,
+                     key='incident_scenario',on_change=_change_scenario,required=True,persist_state='session')
+        with st.form('response_conditions',border=False):
+            st.selectbox('Wind toward',list(DIRECTIONS),index=None if 'response_wind' in st.session_state else 0,
+                         key='response_wind',required=True,persist_state='session')
+            st.slider('Wind strength (model units)',0.0,12.0,None if 'response_speed' in st.session_state else 6.0,.5,key='response_speed',persist_state='session')
+            st.slider('Fuel moisture',0.0,1.0,None if 'response_moisture' in st.session_state else .08,.02,key='response_moisture',persist_state='session')
+            st.number_input('Firebreak budget (cells)',0,20,None if 'response_budget' in st.session_state else session.budget,key='response_budget',required=True,persist_state='session')
+            st.number_input('Demo map scale (feet / cell)',10,1000,100,10,key='response_scale',required=True,persist_state='session')
+            st.form_submit_button('Apply & reset',on_click=_apply_weather,width='stretch')
+        st.divider()
+        show = st.toggle('Show projected spread',value=True,key='response_show_forecast',persist_state='session')
+        runs = st.select_slider('Block route cells reached in',options=list(range(1,SAMPLES+1)),value=3,
+                                format_func=lambda n:f'{n}/{SAMPLES} model runs',key='route_runs',persist_state='session')
+        road_names = list(dict.fromkeys(r.name for r in session.mapped_roads()))
+        existing = st.session_state.get('response_closures') or []
+        if any(name not in road_names for name in existing):
+            st.session_state['response_closures'] = [name for name in existing if name in road_names]
+        session.closures = set(st.multiselect('Closed roads',road_names,key='response_closures',persist_state='session'))
+    return show,runs/SAMPLES
+
+
+def render_dashboard() -> None:
+    session = _session()
+    if 'response_completed_strategy' in st.session_state:
+        st.session_state['response_strategy'] = st.session_state.pop('response_completed_strategy')
+    if st.session_state.get('response_map_mode') is None:
+        st.session_state['response_map_mode'] = 'Inspect'
+    pending = st.session_state.get('response_pending_strategy')
+    brand,settings,compare,data = st.columns([5,1.1,1.1,.9],vertical_alignment='center')
+    with brand:
+        st.title('FireGuard AI')
+        st.caption('Simulation · synthetic map and values')
+    with settings:
+        show,threshold = _settings()
+    with compare:
+        if st.button('Compare',icon=':material/compare_arrows:',width='stretch',disabled=pending is not None):
+            session.running = False
+            _comparison_dialog()
+    with data:
+        if st.button('Data',icon=':material/table_chart:',width='stretch',disabled=pending is not None):
+            session.running = False
+            _data_dialog()
+    transport,strategy,lookahead = st.columns([2.3,3,2.8],vertical_alignment='bottom')
+    active_fire = bool(np.any(session.sim.grid == CellState.BURNING)) or session.crew_status in ('Moving','Rerouted')
+    with transport:
+        with st.container(horizontal=True,gap='xsmall'):
+            if st.button('Pause' if session.running else 'Play',key='response_play',
+                         icon=':material/pause:' if session.running else ':material/play_arrow:',type='primary',disabled=pending is not None or not active_fire or st.session_state.get('response_map_mode','Inspect')!='Inspect'):
+                session.toggle_playback()
+                st.rerun()
+            if st.button('Step',key='response_step',icon=':material/skip_next:',disabled=pending is not None or not active_fire or st.session_state.get('response_map_mode','Inspect')!='Inspect'):
+                session.running = False
+                session.advance()
+                st.rerun()
+            if st.button('Reset',key='response_reset',icon=':material/restart_alt:',disabled=pending is not None):
+                session.restart()
+                st.rerun()
+    with strategy:
+        names = {'No firebreaks':'None','Random firebreaks':'Random','GA firebreaks':'Optimize'}
+        st.segmented_control('Firebreaks',list(STRATEGIES),format_func=lambda s:names[s],
+                             default=None if 'response_strategy' in st.session_state else 'No firebreaks',
+                             key='response_strategy',required=True,on_change=_apply_strategy,width='stretch',disabled=pending is not None)
+    with lookahead:
+        horizon = st.segmented_control('Look ahead',[8,16,24],default=16,key='response_horizon',required=True,
+                                        format_func=lambda n:f'+{n} steps',width='stretch',disabled=pending is not None)
+    horizon = int(horizon or 16)
+    if pending is not None:
+        with st.spinner('Calculating firebreak layout…'):
+            session.apply_strategy(pending,session.budget)
+        st.session_state.pop('response_pending_strategy',None)
+        # Keep the displayed strategy synchronized after a completed calculation.
+        st.session_state['response_completed_strategy'] = next(k for k,v in STRATEGIES.items() if v==session.strategy)
+        st.rerun()
+    if session.running:
+        _live_dashboard(session,horizon,show,threshold)
+    else:
+        _draw_dashboard(session,horizon,show,threshold)
+
+
+@st.fragment(run_every=timedelta(seconds=1))
+def _live_dashboard(session:ResponseSession,horizon:int,show:bool,threshold:float) -> None:
+    session.tick_due()
+    _draw_dashboard(session,horizon,show,threshold)
+    if not session.running:
+        st.rerun()
+
+
+def _draw_dashboard(session:ResponseSession,horizon:int,show:bool,threshold:float) -> None:
+    prediction = _prediction(session,horizon)
+    ranked = rank_assets(session.assets,session.sim,prediction)
+    valid = {a.id for a in session.assets}
+    if st.session_state.get('response_selected_asset') not in valid:
+        st.session_state['response_selected_asset'] = ranked[0].asset.id
+    session.update_crew(prediction,threshold=threshold)
+    selected = st.session_state['response_selected_asset']
+    asset = next(a for a in session.assets if a.id == selected)
+    water = next((h for h in session.hydrants if h.id == st.session_state.get('response_selected_hydrant')),None)
+    target = water.cell if water else asset.cell
+    target_name = f'{water.id} hydrant' if water else asset.name
+    custom_target = st.session_state.get('response_custom_target')
+    if custom_target is not None:
+        target, target_name = tuple(custom_target), 'Map destination'
+    route = session.route(target,prediction,threshold=threshold)
+    map_col,assets = st.columns([3.2,1],gap='medium')
+    with map_col:
+        state = 'Playing' if session.running else 'Paused' if np.any(session.sim.grid == CellState.BURNING) else 'Fire out'
+        status_col,edit_col = st.columns([3,1],vertical_alignment='center')
+        status_col.caption(f'{state} · step {session.sim.step_index} · {len(session.barriers)} firebreak cells · demo scale {session.feet_per_cell:g} ft/cell')
+        with edit_col.popover('Edit map',icon=':material/edit_location_alt:'):
+            for action in ('Inspect','Buildings','Fire start','Crew start','Crew end'):
+                st.button(action,key=f'map_mode_{action}',width='stretch',
+                          type='primary' if st.session_state.get('response_map_mode','Inspect')==action else 'secondary',
+                          on_click=_set_map_mode,args=(action,))
+        mode = st.session_state.get('response_map_mode','Inspect')
+        incident_map(incident_svg(session,prediction,selected=selected,route=route,
+                                 show_forecast=show,threshold=threshold,editing=mode=='Buildings',
+                                 destination=target if custom_target is not None else None),
+                     mode=mode,nodes=list({p for r in session.mapped_roads() for p in r.points}),
+                     revision=session.revision,on_event=_map_event)
+    with assets:
+        with st.container(gap='xsmall'):
+            st.subheader('Assets')
+            st.caption(f'Demo values · reached / {prediction.samples} model runs')
+            for risk in ranked:
+                a = risk.asset
+                status = 'Burned' if risk.status == 'Lost' else 'Burning' if risk.status == 'Burning' else f'{round(risk.probability*prediction.samples)}/{prediction.samples}'
+                with st.container(gap=None):
+                    st.button(f'{a.id} · {a.name} · {status}',key=f'asset_{a.id}',width='stretch',
+                              type='primary' if a.id == selected else 'secondary',on_click=_select_asset,args=(a.id,))
+                    st.caption(f'{a.kind} · ${a.value/1_000_000:.1f}M')
+            st.caption(f'Crew → {target_name} · model route')
+            if route is None:
+                st.badge('No model route',icon=':material/block:',color='orange')
+            else:
+                st.badge(distance_label(route_length(route)*session.feet_per_cell),icon=':material/route:',color='blue')
+            with st.container(horizontal=True,gap='xsmall'):
+                st.button('Move crew',icon=':material/fire_truck:',disabled=route is None,key='send_crew',
+                          on_click=_dispatch_crew,args=(target,target_name,prediction,threshold))
+                with st.popover('Hydrants',icon=':material/water_drop:'):
+                    st.caption('Demo hydrants · supply unverified')
+                    for hydrant in session.hydrants:
+                        access = session.route(hydrant.cell,prediction,threshold=threshold)
+                        if st.button(f'{hydrant.id} · {"Route available" if access else "Blocked"}',key=f'hydrant_{hydrant.id}',width='stretch'):
+                            st.session_state['response_selected_hydrant'] = hydrant.id
+                            st.session_state.pop('response_custom_target',None)
+                            st.rerun()
+            remaining = distance_label(route_length(session.crew_path)*session.feet_per_cell) if session.crew_path else ''
+            st.caption(f'Simulated crew · {session.crew_status}' + (f' · {remaining} remaining' if remaining else ''))
+
+
+def _set_map_mode(mode: str) -> None:
+    _session().running = False
+    st.session_state['response_map_mode'] = mode
+
+
+def _dispatch_crew(target, name: str, prediction: Forecast, threshold: float) -> None:
+    session = _session()
+    st.session_state['response_map_mode'] = 'Inspect'
+    session.send_crew(target,name,prediction,threshold=threshold)
+    if session.crew_status == 'Moving' and not session.running:
+        session.toggle_playback()
+
+
+def _map_event() -> None:
+    event = st.session_state['incident_map'].event
+    if not event:
+        return
+    session = _session()
+    if event.get('kind') == 'select':
+        if any(h.id == event.get('id') for h in session.hydrants):
+            st.session_state['response_selected_hydrant'] = event['id']
+            st.session_state.pop('response_custom_target',None)
+        elif any(a.id == event.get('id') for a in session.assets):
+            _select_asset(event['id'])
+    elif event.get('kind') in ('move','Fire start','Crew start','Crew end') and event.get('revision') == session.revision:
+        cell = event.get('cell',[])
+        if len(cell)!=2 or any(type(v) is not int for v in cell):
+            return
+        try:
+            mode = st.session_state.get('response_map_mode','Inspect')
+            if event['kind']=='move' and mode=='Buildings':
+                session.move_asset(event['id'],tuple(cell))
+                _select_asset(event['id'])
+            elif event['kind']=='Fire start' and mode=='Fire start':
+                session.place_fire(tuple(cell))
+            elif event['kind']=='Crew start' and mode=='Crew start':
+                session.place_staging(tuple(cell))
+            elif event['kind']=='Crew end' and mode=='Crew end':
+                x,y = cell
+                if not (5<=x<session.sim.width and 0<=y<session.sim.height):
+                    raise ValueError('Destination must stay on land')
+                import math
+                nodes = {p for road in session.mapped_roads() for p in road.points}
+                st.session_state['response_custom_target'] = min(nodes,key=lambda p:math.dist(p,cell))
+            else:
+                return
+        except ValueError as error:
+            st.toast(str(error),icon=':material/block:')
+            return
+        _sync_strategy_controls()
+        if event['kind']!='move':
+            st.session_state['response_map_mode'] = 'Inspect'
+        st.toast('Destination set' if event['kind']=='Crew end' else 'Map updated · simulation reset',icon=':material/check:')
+
+
+def _firecube_report() -> dict | None:
+    path = Path(__file__).resolve().parents[3]/'reports/firecube/summary.json'
+    return json.loads(path.read_text()) if path.is_file() else None
+
+
+def _show_firecube_report() -> None:
+    report = _firecube_report()
+    if report is None:
+        st.caption('Official FireCube subset pipeline · no trained baseline report available yet')
+        st.link_button('Official FireCube release','https://zenodo.org/records/6475592')
+        return
+    st.subheader('FireCube · historical risk baseline')
+    st.badge(report.get('evaluation_status','Experimental; not validated'),
+             icon=':material/science:',color='orange')
+    st.caption('Observed data from Greece · daily, nominal 1 km grid · Attica / Evia summer subset · CC BY 4.0')
+    st.caption('Random forest · train 2017–2019 · validation 2020 · held-out test 2021')
+    st.caption(report['target'])
+    rows = []
+    for split in ('validation','test'):
+        m = report['metrics'][split]
+        rows.append({'Split':split.title(),'Observations':m['rows'],'Positive cells':m.get('positive_cells',m.get('ignitions')),
+                     'Average precision':m['average_precision'],'Reference prevalence':m['prevalence'],
+                     'ROC AUC':m['roc_auc'],'Precision':m['precision'],'Recall':m['recall']})
+    st.dataframe(pd.DataFrame(rows),hide_index=True,width='stretch',column_config={
+        name:st.column_config.NumberColumn(format='%.6g') for name in
+        ('Average precision','Reference prevalence','ROC AUC','Precision','Recall')})
+    predictions_path = Path(__file__).resolve().parents[3]/'reports/firecube/heldout-day-predictions.csv'
+    if predictions_path.is_file() and hashlib.sha256(predictions_path.read_bytes()).hexdigest()==report.get('heldout_predictions_sha256'):
+        import altair as alt
+        predictions = pd.read_csv(predictions_path)
+        st.caption(f"Held-out next-day scores · {report['heldout_day']} · source longitude / latitude")
+        chart = alt.Chart(predictions).mark_circle(size=12).encode(
+            x=alt.X('longitude:Q',scale=alt.Scale(zero=False),title='Longitude'),
+            y=alt.Y('latitude:Q',scale=alt.Scale(zero=False),title='Latitude'),
+            color=alt.Color('risk_score_uncalibrated:Q',title='Uncalibrated score',scale=alt.Scale(scheme='blues')),
+            tooltip=['longitude:Q','latitude:Q','risk_score_uncalibrated:Q']).properties(height=230)
+        st.altair_chart(chart,width='stretch',alt='Uncalibrated held-out FireCube risk scores at their source coordinates')
+    st.caption('Limited geographic and seasonal sample. Model scores are uncalibrated. These measured results do not validate the synthetic street map, routes, crew movement or property-level fire spread.')
+    st.caption('Source: Ioannis Prapas, Spyros Kondylatos and Ioannis Papoutsis · DOI '+report['source_doi'])
+    st.link_button('Official FireCube release','https://zenodo.org/records/6475592')
+    st.download_button('Download model report',json.dumps(report,indent=2),file_name='firecube-baseline-report.json',mime='application/json')

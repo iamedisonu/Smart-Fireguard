@@ -97,6 +97,8 @@ def evaluate_chromosome(
     height = int(scenario["grid_h"])
     ign = [as_cell(c) for c in scenario["ignition_cells"]]
     ban = list(ign)
+    ban.extend(as_cell(c) for c in scenario.get("nonburnable_cells", []))
+    ban.extend(as_cell(c) for c in scenario.get("forbidden_barrier_cells", []))
     if forbidden:
         ban.extend(as_cell(c) for c in forbidden)
 

@@ -50,3 +50,8 @@ reports/*
 # Streamlit agent skill symlinks (local env; do not commit)
 .agents/
 .claude/
+
+# Local agent instructions and generated code graphs
+AGENTS.md
+graphify-out/
+.playwright-mcp/

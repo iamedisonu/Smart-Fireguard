@@ -1,11 +1,20 @@
 [theme]
-base = "dark"
+base = "light"
+# Slate and blue incident-map theme; hazard overlays use amber and orange.
+primaryColor = "#176b80"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#f2f5f6"
+textColor = "#24353e"
 # Clear the Streamlit toolbar so Step / metrics are not clipped underneath.
-paddingTop = "2.0rem"
-paddingBottom = "0.6rem"
+paddingTop = "0.6rem"
+paddingBottom = "0.4rem"
+headingFontSizes = ["1.75rem", "1.3rem", "1.05rem"]
 showSidebarBorder = true
 # Slightly larger base type for MacBook readability.
-baseFontSize = 15
+baseFontSize = 14
+
+[client]
+toolbarMode = "minimal"
 
 [browser]
 gatherUsageStats = false

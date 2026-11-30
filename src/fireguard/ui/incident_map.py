@@ -1,0 +1,86 @@
+"""Small inline v2 component for map selection and direct building relocation."""
+from collections.abc import Callable
+
+import streamlit as st
+
+_MAP = st.components.v2.component(
+    'fireguard_incident_map',
+    html='<div id="map"></div>',
+    css='''
+    #map svg { width:100%; height:auto; display:block; user-select:none; }
+    [data-asset]:focus, [data-hydrant]:focus { outline:2px solid #176b80; }
+    [data-asset], [data-hydrant] { pointer-events:bounding-box; }
+    ''',
+    js='''
+export default function({data,parentElement,setTriggerValue}) {
+  const root=parentElement.querySelector('#map');
+  root.innerHTML=data.svg;
+  const svg=root.querySelector('svg');
+  let drag=null;
+  const position=e=>{
+    const p=new DOMPoint(e.clientX,e.clientY).matrixTransform(svg.getScreenCTM().inverse());
+    return [Math.round(p.x/20-.5),Math.round(p.y/16-.5)];
+  };
+  const placing=['Fire start','Crew start','Crew end'].includes(data.mode);
+  svg.style.cursor=placing ? 'crosshair' : 'default';
+  const ghost=document.createElementNS('http://www.w3.org/2000/svg','g');
+  ghost.setAttribute('pointer-events','none');
+  ghost.innerHTML='<circle r="13" fill="white" fill-opacity=".8" stroke="#6553a1" stroke-width="2"/><text text-anchor="middle" y="4" font-size="11" fill="#6553a1">'+(data.mode==='Fire start'?'F':data.mode==='Crew start'?'S':'E')+'</text>';
+  ghost.style.display='none';svg.append(ghost);
+  const snapped=cell=> data.mode==='Fire start' ? cell : data.nodes.reduce((a,b)=>Math.hypot(b[0]-cell[0],b[1]-cell[1])<Math.hypot(a[0]-cell[0],a[1]-cell[1])?b:a);
+  svg.onpointermove=e=>{
+    if (!placing) return;
+    const p=snapped(position(e));ghost.style.display='';ghost.setAttribute('transform',`translate(${(p[0]+.5)*20},${(p[1]+.5)*16})`);
+  };
+  svg.onpointerleave=()=>{ghost.style.display='none';};
+  svg.onpointerdown=e=>{
+    if (!placing) return;
+    e.preventDefault();
+    setTriggerValue('event',{kind:data.mode,cell:position(e),revision:data.revision});
+  };
+  for (const item of svg.querySelectorAll('[data-asset],[data-hydrant]')) {
+    item.onpointerdown=e=>{
+      if (placing) return;
+      e.stopPropagation();
+      const id=item.dataset.asset || item.dataset.hydrant;
+      if (data.mode!=='Buildings' || !item.dataset.asset) {
+        setTriggerValue('event',{kind:'select',id}); return;
+      }
+      e.preventDefault();
+      item.setPointerCapture(e.pointerId);
+      drag={item,id,start:position(e),x:Number(item.dataset.x),y:Number(item.dataset.y),cell:null};
+      item.style.cursor='grabbing';
+    };
+    item.onpointermove=e=>{
+      if (!drag || drag.item!==item) return;
+      drag.cell=position(e);
+      item.setAttribute('transform',`translate(${(drag.cell[0]-drag.x)*20},${(drag.cell[1]-drag.y)*16})`);
+      item.style.opacity=drag.cell[0]<5 ? '.35' : '.8';
+    };
+    item.onpointerup=e=>{
+      if (!drag || drag.item!==item) return;
+      const {id,cell}=drag; drag=null;
+      item.removeAttribute('transform'); item.style.opacity='1'; item.style.cursor='grab';
+      if (cell) setTriggerValue('event',{kind:'move',id,cell,revision:data.revision});
+      else setTriggerValue('event',{kind:'select',id});
+    };
+    item.onpointercancel=()=>{drag=null;item.removeAttribute('transform');item.style.opacity='1';};
+    item.onkeydown=e=>{
+      const id=item.dataset.asset || item.dataset.hydrant;
+      const steps={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]};
+      if (data.mode==='Buildings' && item.dataset.asset && steps[e.key]) {
+        e.preventDefault(); const [dx,dy]=steps[e.key];
+        setTriggerValue('event',{kind:'move',id,cell:[Number(item.dataset.x)+dx,Number(item.dataset.y)+dy],revision:data.revision});
+      } else if (e.key==='Enter' || e.key===' ') {
+        e.preventDefault(); setTriggerValue('event',{kind:'select',id});
+      }
+    };
+  }
+}
+''',
+)
+
+
+def incident_map(svg: str, *, mode: str, nodes: list[tuple[float,float]], revision: int, on_event: Callable[[], None]) -> None:
+    _MAP(data={'svg':svg,'mode':mode,'nodes':nodes,'revision':revision},
+         key='incident_map',on_event_change=on_event)

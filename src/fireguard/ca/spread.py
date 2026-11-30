@@ -503,7 +503,7 @@ def simulation_from_scenario(
         max_steps=int(scenario["max_steps"]),
         seed=seed,
     )
-    return create_simulation(
+    sim = create_simulation(
         int(scenario["grid_w"]),
         int(scenario["grid_h"]),
         fuel_fraction=float(scenario["fuel_fraction"]),
@@ -511,3 +511,21 @@ def simulation_from_scenario(
         barrier_cells=barrier_cells,
         params=params,
     )
+    # Optional explicit terrain for the response demo. Existing scenarios have
+    # neither key, retaining their seeded grids and RNG behavior exactly.
+    ocean = {tuple(c) for c in scenario.get("nonburnable_cells", [])}
+    fuel = {tuple(c) for c in scenario.get("fuel_cells", [])}
+    ignitions = {tuple(c) for c in scenario["ignition_cells"]}
+    if ocean & (fuel | ignitions):
+        raise ValueError("nonburnable cells overlap fuel or ignition cells")
+    for cells, state in ((ocean, CellState.EMPTY), (fuel, CellState.FUEL)):
+        for x, y in cells:
+            if not (0 <= x < sim.width and 0 <= y < sim.height):
+                raise ValueError(f"terrain cell {(x, y)} outside grid")
+            if (x, y) not in ignitions and sim.grid[y, x] != CellState.BARRIER:
+                sim.grid[y, x] = state
+    if ocean or fuel:
+        sim.initial_fuel = int(np.sum(
+            (sim.grid == CellState.FUEL) | (sim.grid == CellState.BURNING)
+        ))
+    return sim
