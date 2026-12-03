@@ -40,7 +40,11 @@ async def main():
         assert paused['simulation_step']==again['simulation_step']
         await page.locator('[data-asset="E"]').click()
         await expect(page.get_by_text('Crew → Water works · model route',exact=False)).to_be_visible()
-        assert (await export(page))['crew']['destination']=='Active fire'
+        preview = (await export(page))['crew']
+        # Refilling at a hydrant is a valid continuation of a fire response.
+        # A preview selection must preserve whichever mission was paused.
+        assert preview['destination']==paused['crew']['destination']
+        assert preview['target']==paused['crew']['target']
         await page.get_by_role('button',name='Step',exact=True).click()
         await idle(page)
         stepped = await export(page)
