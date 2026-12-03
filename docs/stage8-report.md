@@ -71,13 +71,13 @@ cannot ignite it).
 
 With **AI dispatch** on, the crew plans its own jobs from the current forecast:
 
-1. If water is at or below 3 units, refill at the hydrant that minimizes the
-   Dijkstra travel cost from the crew plus the cost from that hydrant onward to
-   the next job (a test checks this against brute force over every hydrant).
-2. Otherwise defend the reachable threatened building with the highest
-   `value score / (1 + ETA / horizon)`: valuable, threatened and close first.
-3. Otherwise attack the fire from the road point that is cheapest to reach and
-   between the fire and the most valuable building.
+- **Refill:** if water is at or below 3 units, refill at the hydrant that minimizes the
+  Dijkstra travel cost from the crew plus the cost from that hydrant onward to
+  the next job (a test checks this against brute force over every hydrant).
+- **Defend:** otherwise defend the reachable threatened building with the highest
+  `value score / (1 + ETA / horizon)`: valuable, threatened and close first.
+- **Attack:** otherwise attack the fire from the road point that is cheapest to reach and
+  between the fire and the most valuable building.
 
 Routes keep the two-step safety rule above. The crew replans when idle, low on
 water, or when its target starts burning. Every choice is logged in plain words
