@@ -64,14 +64,17 @@ Use the single FireGuard dashboard. See `docs/fireguard-dashboard.md` for its co
   Varympompi fire). "This is the measured wind, humidity, rain and heat of that
   day in Attica. Dry, hot, strong north wind — the fire spreads fast."
 
-**2:00 — AI dispatch (40 s)**
-- Turn on **AI dispatch**, press **Play**.
-- Read the **AI ·** caption aloud as it changes: it defends the building with the
-  best value-for-time, pre-wets it, and refills at the hydrant that is cheapest
-  to reach *and* on the way to the next job.
-- Open **Why? → Crew decisions**: every step's choice and reason, in order.
-- "Without the crew this day loses 6 buildings ($44.7M); with AI dispatch, 2
-  ($9.0M)." (reports/dispatch_summary.csv)
+**2:00 — Three AI trucks (40 s)**
+- Turn on **AI dispatch** (Settings → Fire trucks is 3 by default); it starts playing.
+- "The truck closest to the fire hits it while it is small; the other two
+  defend the most valuable buildings first, then join the attack at the head
+  of the fire, where it spreads fastest."
+- Read the **AI ·** line as it changes (hover it for the full reason). Trucks
+  refill at the hydrant that is cheapest to reach *and* on the way to the next job.
+- Open **Why? → Crew decisions**: every truck's choice and reason, in order.
+- "Without trucks this day loses 6 buildings and almost all the forest. One
+  truck: 2 buildings, 72%. Three trucks: no buildings, 23%."
+(reports/dispatch_summary.csv)
 
 **Optional — Integrated comparison**
 - Expand **Compare containment strategies** and press **Compare strategies**.
@@ -157,7 +160,7 @@ Use **only** these Stage 7 suite means (n=3, K=8, pop=8, gens=6):
 | calm / calm_wet | ~0.002 / ~0.001 | same ballpark | same ballpark |
 
 Windy extras: containment ~22 (GA) vs ~28 (random); resources ~5 (GA) vs 8 (random).
-Tests: **187 passed** (December 3 verification). Suite wall time ≈ **1.7 min**.
-AI dispatch, buildings lost (no crew → AI): homes wind 6 → 2; FireCube 2021-08-02 6 ($44.7M) → 2 ($9.0M).
+Tests: **191 passed** (December 3 verification). Suite wall time ≈ **2.7 min**.
+Buildings lost / forest burned (none → 1 truck → 3 trucks): homes wind 6/98% → 2/70% → 0/33%; FireCube 2021-08-02 6/100% → 2/72% → 0/23%.
 
 If you forget a number mid-talk, say “GA ranked best on windy and dense in the multi-seed suite” and point at the slide table — do not invent a new percentage.

@@ -1,8 +1,8 @@
-"""Measure AI dispatch against no crew response on the demo town.
+"""Measure AI dispatch (one and three trucks) against no crew on the demo town.
 
 ``python -m fireguard.experiments.dispatch`` runs every built-in condition and
-the five largest real FireCube fire days, with and without AI dispatch, and
-writes reports/dispatch_summary.csv. Same fire seed in both runs.
+the five largest real FireCube fire days with no crew, one AI truck and three
+AI trucks, and writes reports/dispatch_summary.csv. Same fire seed in every run.
 """
 from __future__ import annotations
 
@@ -18,13 +18,13 @@ from fireguard.response.planning import SCENARIOS, ResponseSession
 OUT = Path(__file__).resolve().parents[3] / 'reports/dispatch_summary.csv'
 
 
-def run(setup, auto: bool, steps: int = 80) -> dict:
-    s = ResponseSession()
+def run(setup, auto: bool, trucks: int = 1, steps: int = 80) -> dict:
+    s = ResponseSession(fleet_size=trucks)
     setup(s)
     s.auto_dispatch = auto
     for _ in range(steps):
         s.advance()
-        if not np.any(s.sim.grid == CellState.BURNING) and s.crew_status not in ('Moving', 'Rerouted', 'Watering'):
+        if not np.any(s.sim.grid == CellState.BURNING) and not s.fleet_busy():
             break
     lost = [a for a in s.assets if s.sim.grid[a.cell[1], a.cell[0]] in (CellState.BURNING, CellState.BURNED)]
     return {'buildings_lost': len(lost), 'value_lost_musd': round(sum(a.value for a in lost) / 1e6, 1),
@@ -37,11 +37,12 @@ def main() -> None:
               for d in ranked_days(load_daily_weather())[:5]]
     rows = []
     for name, setup in cases:
-        base, ai = run(setup, False), run(setup, True)
+        base, ai, fleet = run(setup, False), run(setup, True), run(setup, True, trucks=3)
         rows.append({'conditions': name, **{f'none_{k}': v for k, v in base.items()},
-                     **{f'ai_{k}': v for k, v in ai.items()}})
-        print(f"{name:28} lost none {base['buildings_lost']} (${base['value_lost_musd']}M) "
-              f"-> AI {ai['buildings_lost']} (${ai['value_lost_musd']}M)")
+                     **{f'ai_{k}': v for k, v in ai.items()},
+                     **{f'ai3_{k}': v for k, v in fleet.items()}})
+        print(f"{name:22} lost/burned% none {base['buildings_lost']}/{base['burned_pct']} "
+              f"-> 1 truck {ai['buildings_lost']}/{ai['burned_pct']} -> 3 trucks {fleet['buildings_lost']}/{fleet['burned_pct']}")
     with OUT.open('w', newline='') as f:
         writer = csv.DictWriter(f, fieldnames=list(rows[0]))
         writer.writeheader()

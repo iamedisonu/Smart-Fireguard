@@ -5,7 +5,7 @@ import numpy as np
 
 from fireguard.ca.grid import CellState
 from fireguard.data.firecube_weather import load_daily_weather, ranked_days, weather_to_ca
-from fireguard.response.planning import ResponseSession
+from fireguard.response.planning import ResponseSession, route_hazards
 from fireguard.response.roads import search_roads
 
 
@@ -101,3 +101,51 @@ def test_firebreak_plans_explain_themselves():
     assert len(why['cells']) == len(s.barriers)
     assert all(('downwind' in c['Where it sits']) or ('flank' in c['Where it sits'])
                or ('upwind' in c['Where it sits']) for c in why['cells'])
+
+
+def _run_fleet(n: int, steps: int = 80) -> tuple[int, float]:
+    s = ResponseSession(fleet_size=n)
+    s.auto_dispatch = True
+    for _ in range(steps):
+        s.advance()
+        if not np.any(s.sim.grid == CellState.BURNING) and not s.fleet_busy():
+            break
+    lost = sum(s.sim.grid[a.cell[1], a.cell[0]] in (CellState.BURNING, CellState.BURNED) for a in s.assets)
+    return lost, s.sim.burned_fraction()
+
+
+def test_fleet_starts_three_trucks_at_their_own_stations():
+    s = ResponseSession(fleet_size=3)
+    assert [c.id for c in s.crews] == ['Truck 1', 'Truck 2', 'Truck 3']
+    assert len({c.station for c in s.crews}) == 3 and all(c.water == s.tank_capacity for c in s.crews)
+    assert s.crew_position == s.crews[0].position  # single-truck accessors read truck 1
+    s.set_fleet_size(1)
+    assert len(s.crews) == 1
+
+
+def test_trucks_split_the_work():
+    s = ResponseSession(fleet_size=3)
+    s.auto_dispatch = True
+    s.advance()
+    jobs = [c.destination for c in s.crews]
+    buildings = [j for j in jobs if j != 'Active fire']
+    assert 'Active fire' in jobs  # the closest truck attacks while the fire is small
+    assert len(buildings) == len(set(buildings))  # no two trucks on one building
+
+
+def test_three_trucks_beat_one():
+    lost1, burned1 = _run_fleet(1)
+    lost3, burned3 = _run_fleet(3)
+    assert lost3 == 0 and lost3 <= lost1
+    assert burned3 < burned1 * .6
+
+
+def test_burned_ground_is_passable_and_idle_hose_saves_water():
+    s = ResponseSession()
+    s.sim.grid[20, 20] = CellState.BURNED
+    pred = s.get_forecast(horizon=1, samples=1)
+    assert (20, 20) not in route_hazards(s.sim, pred, tight=True)
+    s.reset(moisture=1)
+    s.sim.grid[:, :] = np.where(s.sim.grid == CellState.BURNING, CellState.BURNED, s.sim.grid)
+    s.crew_status, before = 'Watering', s.water
+    assert s.apply_watering() == 0 and s.water == before  # no flame near: no water spent

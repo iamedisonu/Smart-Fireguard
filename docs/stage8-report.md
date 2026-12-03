@@ -64,22 +64,35 @@ not a general performance guarantee.
 
 ## AI crew dispatch, water and real weather
 
-The crew carries a 16-unit tank. Each watering pulse uses one unit; an empty
+Up to **three trucks** respond (Settings → Fire trucks; the dashboard starts with
+three). Truck 1 starts at the editable crew start; trucks 2 and 3 at their own
+stations on the west and south roads. Each carries a 16-unit tank. Each watering pulse uses one unit; an empty
 tank puts nothing out. Arriving at a hydrant refills it, and arriving at a
 building ahead of the fire pre-wets it (its moisture becomes 1.0, so the CA
 cannot ignite it).
 
-With **AI dispatch** on, the crew plans its own jobs from the current forecast:
+With **AI dispatch** on, every truck plans its own job from one shared forecast:
 
 - **Refill:** if water is at or below 3 units, refill at the hydrant that minimizes the
   Dijkstra travel cost from the crew plus the cost from that hydrant onward to
   the next job (a test checks this against brute force over every hydrant).
 - **Defend:** otherwise defend the reachable threatened building with the highest
   `value score / (1 + ETA / horizon)`: valuable, threatened and close first.
-- **Attack:** otherwise attack the fire from the road point that is cheapest to reach and
-  between the fire and the most valuable building.
+- **Initial attack:** with two or more trucks, the truck closest to the fire goes
+  straight to it while it is small, unless another truck is already on it.
+- **Attack:** otherwise attack the fire's head (the burning cell furthest
+  downwind, where it spreads fastest) from the road point cheapest to reach, or
+  the flames heading for the most valuable building.
 
-Routes keep the two-step safety rule above. The crew replans when idle, low on
+The trucks coordinate: no two defend the same building, and trucks on the fire
+work different stretches of it (positions closer than one hose width apart
+are penalized). The hose reaches 3 cells (300 modeled feet) from the road, a
+hose lay plus stream. A truck only sprays when flames are within reach of its
+hose, so water is not wasted. Burned ground has no fuel left, so trucks may
+drive across it (as real crews use "the black"); only active flames and the
+cells next to them are closed.
+
+Routes keep the two-step safety rule above. A truck replans when idle, low on
 water, or when its target starts burning. Every choice is logged in plain words
 ("Step 12: Defending Ridge school: value 2.1, fire in about 6 steps, crew
 arrives in 3") and shown in the dashboard's **Why?** panel, next to a table
@@ -96,22 +109,27 @@ assumptions, not calibrations. The town map stays synthetic; only the weather is
 real. Days are listed largest real fire first (2021-08-02, Varympompi).
 
 **Measured effect** (`python -m fireguard.experiments.dispatch`, 80 steps, same
-fire seed with and without the crew; reports/dispatch_summary.csv):
+fire seed in every run; buildings lost (value) · share of fuel burned;
+reports/dispatch_summary.csv):
 
-| Conditions | No crew: buildings lost (value) | AI dispatch |
-| --- | ---: | ---: |
-| Wind toward homes | 6 ($44.7M) | 2 ($9.0M) |
-| Calm conditions | 5 ($39.9M) | 3 ($20.8M) |
-| Dense dry fuel | 6 ($44.7M) | 2 ($9.0M) |
-| Wind toward ocean | 6 ($44.7M) | 0 ($0) |
-| FireCube 2021-08-02 | 6 ($44.7M) | 2 ($9.0M) |
-| FireCube 2021-08-15 | 5 ($40.5M) | 1 ($4.2M) |
-| FireCube 2017-08-12 | 6 ($44.7M) | 1 ($4.2M) |
-| FireCube 2019-07-03 | 6 ($44.7M) | 1 ($4.2M) |
-| FireCube 2018-07-22 | 6 ($44.7M) | 1 ($4.2M) |
+| Conditions | No crew | 1 AI truck | 3 AI trucks |
+| --- | ---: | ---: | ---: |
+| Wind toward homes | 6 ($44.7M) · 98% | 2 ($9.0M) · 70% | 0 ($0.0M) · 33% |
+| Calm conditions | 5 ($39.9M) · 85% | 0 ($0.0M) · 24% | 0 ($0.0M) · 4% |
+| Dense dry fuel | 6 ($44.7M) · 99% | 2 ($9.0M) · 71% | 0 ($0.0M) · 23% |
+| Wind toward ocean | 6 ($44.7M) · 91% | 0 ($0.0M) · 25% | 0 ($0.0M) · 3% |
+| FireCube 2021-08-02 | 6 ($44.7M) · 100% | 2 ($9.0M) · 72% | 0 ($0.0M) · 23% |
+| FireCube 2021-08-15 | 5 ($40.5M) · 98% | 1 ($4.2M) · 40% | 0 ($0.0M) · 14% |
+| FireCube 2017-08-12 | 6 ($44.7M) · 98% | 1 ($4.2M) · 66% | 0 ($0.0M) · 25% |
+| FireCube 2019-07-03 | 6 ($44.7M) · 97% | 1 ($4.2M) · 57% | 0 ($0.0M) · 18% |
+| FireCube 2018-07-22 | 6 ($44.7M) · 99% | 1 ($4.2M) · 54% | 0 ($0.0M) · 27% |
 
 One seed per condition on one synthetic town; these show the planner works as
-designed, not real-world effectiveness.
+designed, not real-world effectiveness. Over three fire seeds per condition (21
+runs), three trucks lost 1 building in total and burned 19% of fuel on average;
+with a 200 ft hose the same runs burned 47%, so hose reach was kept at 300 ft.
+Holding trucks back to defend buildings only at the last moment burned slightly
+less forest (18%) but lost 21 buildings, so it was rejected.
 
 ## Real dataset: FireCube
 
@@ -155,10 +173,11 @@ budget limit conclusions. Source: reports/stage7_summary.csv and stage7_meta.jso
 
 ## Verification and reproducibility
 
-December 3 checks: **187 unit tests passed** in 101.7 seconds. They include CA,
+December 3 checks: **191 unit tests passed** in 159.2 seconds. They include CA,
 GA, scenario integrity, route costs, A*/Dijkstra agreement, connected shortcuts,
 closures, speed, repeated redraw invariance, watering, water use and refills,
-best-hydrant choice, AI dispatch, real-weather mapping and plan explanations.
+best-hydrant choice, AI dispatch, three-truck coordination, real-weather mapping
+and plan explanations.
 Type checking passed the six response/UI modules plus the portable launcher;
 compileall passed. Browser acceptance results are recorded separately in the
 submission validation record; test counts do not imply real-world validation.

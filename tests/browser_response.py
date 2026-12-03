@@ -107,6 +107,23 @@ async def main():
         assert all('Unverified' in h['supply'] for h in (await export(page))['hydrants'])
         print('PASS: one desktop screen, curved roads, US point-to-point distance, hydrant selection and crew movement',flush=True)
 
+        await page.get_by_text('AI dispatch',exact=True).click()
+        await expect(page.locator('[data-truck]')).to_have_count(2)  # trucks 2 and 3 beside truck 1
+        await expect(page.locator('p').filter(has_text='AI · Truck')).to_be_visible(timeout=30000)
+        await page.wait_for_timeout(6000)
+        await idle(page)
+        assert await page.get_by_role('main').evaluate('(e)=>e.scrollHeight<=e.clientHeight+2')
+        fleet=(await export(page))['crew']['fleet']
+        assert len(fleet)==3 and len({tuple(c['station']) for c in fleet})==3
+        if await page.get_by_role('button',name='Pause',exact=True).count():
+            await page.get_by_role('button',name='Pause',exact=True).click()
+            await idle(page)
+        await page.get_by_text('AI dispatch',exact=True).click()
+        await idle(page)
+        await page.get_by_role('button',name='Reset',exact=True).click()
+        await expect(page.locator('p').filter(has_text='Simulated crew · At staging')).to_be_visible()
+        print('PASS: three AI trucks on one screen, each from its own station',flush=True)
+
         await page.locator('[data-asset="E"]').click()
         await expect(page.get_by_text('Crew → Water works · model route',exact=True)).to_be_visible()
         await page.get_by_role('button',name='Settings',exact=True).click()

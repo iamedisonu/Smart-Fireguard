@@ -11,10 +11,12 @@ The browser interface uses Streamlit; Pygame is optional legacy code. A separate
 The limited-sample FireCube baseline currently falls below its reference performance and is excluded from response guidance.
 
 
-The response crew has a water tank and refills at hydrants. With **AI dispatch**
-on it picks its own jobs: refill at the hydrant cheapest to reach and on the way
+Up to three fire trucks respond, each from its own station, with a water tank
+they refill at hydrants. With **AI dispatch** on the closest truck attacks the
+fire while it is small, the others defend buildings, and each truck picks its own
+jobs: refill at the hydrant cheapest to reach and on the way
 onward, defend the reachable threatened building with the best value for the
-time, or attack the fire between it and the most valuable building. A **Why?**
+time, or attack the head of the fire, where it spreads fastest. A **Why?**
 panel explains every crew choice and every firebreak cell (None, Random or GA).
 Settings can load a real FireCube weather day (measured wind, humidity, rain,
 heat). `python -m fireguard.experiments.dispatch` measures AI dispatch against no

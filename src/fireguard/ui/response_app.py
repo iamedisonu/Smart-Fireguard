@@ -26,7 +26,7 @@ SAMPLES = 6
 
 def _session() -> ResponseSession:
     if not isinstance(st.session_state.get('response_session'),ResponseSession):
-        st.session_state['response_session'] = ResponseSession()
+        st.session_state['response_session'] = ResponseSession(fleet_size=int(st.session_state.get('response_fleet') or 3))
     return st.session_state['response_session']
 
 
@@ -94,9 +94,15 @@ def _toggle_auto() -> None:
         session.mission_reason = ''
         return
     prediction = session.get_forecast(horizon=session.navigation_horizon, samples=session.navigation_samples)
-    session.auto_step(prediction, threshold=session.route_threshold)
-    if session.crew_status in ('Moving', 'Rerouted', 'Watering') and not session.running:
+    for session.active in range(len(session.crews)):
+        session.auto_step(prediction, threshold=session.route_threshold)
+    session.active = 0
+    if session.fleet_busy() and not session.running:
         session.toggle_playback()
+
+
+def _set_fleet() -> None:
+    _session().set_fleet_size(int(st.session_state.get('response_fleet') or 3))
 
 
 def _apply_strategy() -> None:
@@ -160,7 +166,9 @@ def _data_dialog() -> None:
                    'crew':{'start':session.staging,'position':session.crew_position,'destination':session.crew_destination,'target':session.crew_target,'status':session.crew_status,
                            'watered_cells':sorted(session.watered_cells),'extinguished':session.extinguished,
                            'water':session.water,'tank_capacity':session.tank_capacity,'ai_dispatch':session.auto_dispatch,
-                           'mission':session.mission_reason,'protected_assets':sorted(session.protected_assets)},
+                           'mission':session.mission_reason,'protected_assets':sorted(session.protected_assets),
+                           'fleet':[{'id':c.id,'station':c.station,'position':c.position,'status':c.status,
+                                     'destination':c.destination,'water':c.water} for c in session.crews]},
                    'weather_day':session.weather_day,
                    'roads':[{'name':r.name,'points':r.points} for r in session.mapped_roads()], 'forecast_horizon':prediction.horizon,
                    'forecast_samples':prediction.samples, 'road_closures':sorted(session.closures),
@@ -212,6 +220,10 @@ def _settings() -> tuple[bool,float]:
             st.number_input('Demo map scale (feet / cell)',10,1000,100,10,key='response_scale',required=True,persist_state='session')
             st.form_submit_button('Apply & reset',on_click=_apply_weather,width='stretch')
         st.divider()
+        st.segmented_control('Fire trucks',[1,2,3],default=3,key='response_fleet',required=True,
+                             on_change=_set_fleet,persist_state='session',
+                             help='Truck 1 starts at the crew start; trucks 2 and 3 at their own stations. '
+                                  'Manual buttons drive truck 1; AI dispatch drives every truck.')
         st.segmented_control('Route search',['astar','dijkstra'],default='astar',format_func=lambda v:'A*' if v=='astar' else 'Dijkstra',key='route_algorithm',required=True,persist_state='session')
         st.segmented_control('Route objective',['travel','distance'],default='travel',format_func=lambda v:'Fastest' if v=='travel' else 'Shortest',key='route_metric',required=True,persist_state='session')
         st.select_slider('Vehicle pace (ft / model step)',options=[400,800,1200],value=800,key='vehicle_pace',persist_state='session')
@@ -366,13 +378,18 @@ def _draw_dashboard(session:ResponseSession,horizon:int,show:bool,threshold:floa
                 st.toggle('AI dispatch',value=session.auto_dispatch,key='response_auto',on_change=_toggle_auto,
                           help='The crew picks its own jobs: defend the most valuable building it can reach before the fire, '
                                'refill at the best hydrant, and attack the flames heading toward value.')
-                st.caption(f':material/water_drop: Water {max(session.water,0)}/{session.tank_capacity}')
-            if session.mission_reason:
-                st.caption(f'AI · {session.mission_reason}')
-            st.caption(
-                f'Crew → {target_name} · model route'
-                + (' · firefighting' if fighting else '')
-            )
+                st.caption(':material/water_drop: Water ' + ' · '.join(str(max(c.water, 0)) for c in session.crews)
+                           + f' /{session.tank_capacity}')
+            if session.auto_dispatch and session.decisions:
+                latest = session.decisions[-1].split(': ', 1)[1]
+                # One line keeps the page on one screen; the full reason is on hover and in Why?.
+                st.caption(f'AI · {latest.split(": ")[0] if len(session.crews) == 1 else ": ".join(latest.split(": ")[:2])}',
+                           help=latest)
+            else:  # with AI on, its line above already names the job
+                st.caption(
+                    f'Crew → {target_name} · model route'
+                    + (' · firefighting' if fighting else '')
+                )
             with st.container(horizontal=True,gap='xsmall'):
                 if route is None:
                     st.badge('No model route',icon=':material/block:',color='orange')

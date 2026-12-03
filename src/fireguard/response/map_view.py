@@ -121,6 +121,20 @@ def incident_svg(session: ResponseSession, prediction: Forecast, *, selected: st
         f'<circle cx="{cx-6}" cy="{cy+8}" r="3" fill="#34434b"/>'
         f'<circle cx="{cx+7}" cy="{cy+8}" r="3" fill="#34434b"/></g></g>'
     )
+    for crew in session.crews[1:]:
+        # Extra trucks: route, station and body; truck 1 above keeps the animation hooks.
+        if crew.path and len(crew.path) > 1:
+            coords = ' '.join(f'{point(c)[0]},{point(c)[1]}' for c in crew.path)
+            parts.append(f'<polyline points="{coords}" fill="none" stroke="#6553a1" stroke-width="3" stroke-dasharray="4 5" stroke-opacity=".7"/>')
+        sx2,sy2 = point(crew.station)
+        parts.append(f'<circle cx="{sx2}" cy="{sy2}" r="6" fill="#167b98" stroke="#ffffff" stroke-width="2"/>')
+        tx,ty = point(crew.position)
+        tint = '#bd5c42' if crew.status in ('Blocked','Out of water') else '#2f7f9c' if crew.status.startswith('Water') else '#6553a1'
+        spray = (f'<circle cx="{tx}" cy="{ty}" r="{(session.water_radius+.5)*sx}" fill="#5ec4e6" fill-opacity=".18" stroke="#1f7a96" stroke-dasharray="4 3"/>'
+                 if crew.status == 'Watering' else '')
+        parts.append(f'<g data-truck="{escape(crew.id)}" data-status="{escape(crew.status)}"><title>{escape(crew.id)} · {escape(crew.status)} · water {crew.water}/{session.tank_capacity}</title>{spray}'
+                     f'<rect x="{tx-11}" y="{ty-6}" width="22" height="13" rx="3" fill="{tint}" stroke="#ffffff" stroke-width="1.5"/>'
+                     f'<text x="{tx}" y="{ty+4}" text-anchor="middle" fill="#ffffff" font-size="10" font-weight="700">{crew.id[-1]}</text></g>')
     parts.append(f'<path d="M130 {h-37}v7h100v-7" fill="none" stroke="#637c83" stroke-width="2"/><text x="130" y="{h-12}" fill="#637c83" font-size="11">{distance_label(5*session.feet_per_cell)} · demo scale</text>')
     parts.append(
         '<rect x="124" y="12" width="520" height="28" rx="5" fill="#ffffff" fill-opacity=".88"/>'
