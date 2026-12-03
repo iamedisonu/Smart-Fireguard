@@ -5,7 +5,7 @@ from pathlib import Path
 
 from playwright.async_api import async_playwright, expect
 
-from browser_response import idle
+from browser_response import idle, URL
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -20,7 +20,7 @@ async def main():
         page=await browser.new_page(viewport={'width':1366,'height':768})
         errors=[]
         page.on('pageerror',lambda e:errors.append(str(e)))
-        await page.goto('http://127.0.0.1:8765')
+        await page.goto(URL)
         await expect(page.locator('[data-asset="A"]')).to_be_visible(timeout=60000)
         await page.get_by_role('button',name='Data',exact=True).click()
         dialog=page.get_by_role('dialog')

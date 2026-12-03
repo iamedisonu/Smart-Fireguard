@@ -111,15 +111,15 @@ def incident_svg(session: ResponseSession, prediction: Forecast, *, selected: st
             f'font-size="12" font-weight="700">Watering</text>'
         )
     parts.append(
-        f'<g data-crew="true" data-status="{escape(session.crew_status)}">'
+        f'<g data-crew="true" data-status="{escape(session.crew_status)}" data-cx="{cx}" data-cy="{cy}">'
         f'<title>Simulated crew · {escape(session.crew_status)}'
         f'{f" · {len(session.watered_cells)} cells watered" if session.watered_cells else ""}'
         f'</title><circle cx="{cx}" cy="{cy}" r="17" fill="#ffffff" fill-opacity=".8"/>'
         f'{hose}'
-        f'<rect x="{cx-12}" y="{cy-7}" width="24" height="14" rx="3" fill="{color}"/>'
+        f'<g data-truck-body="true"><rect x="{cx-12}" y="{cy-7}" width="24" height="14" rx="3" fill="{color}"/>'
         f'<rect x="{cx+3}" y="{cy-5}" width="6" height="6" fill="#ffffff"/>'
         f'<circle cx="{cx-6}" cy="{cy+8}" r="3" fill="#34434b"/>'
-        f'<circle cx="{cx+7}" cy="{cy+8}" r="3" fill="#34434b"/></g>'
+        f'<circle cx="{cx+7}" cy="{cy+8}" r="3" fill="#34434b"/></g></g>'
     )
     parts.append(f'<path d="M130 {h-37}v7h100v-7" fill="none" stroke="#637c83" stroke-width="2"/><text x="130" y="{h-12}" fill="#637c83" font-size="11">{distance_label(5*session.feet_per_cell)} · demo scale</text>')
     parts.append(

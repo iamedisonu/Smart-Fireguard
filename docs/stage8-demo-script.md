@@ -1,7 +1,7 @@
 # FireGuard AI — Live Demo Script + Backup Video Guide
 
-**Student:** Edison  
-**Length target:** ~60–90 seconds inside a 5–7 min talk  
+**Student:** Edison
+**Length target:** ~60–90 seconds inside a 5–7 min talk
 **Updated:** 2026-11-29 (America/Chicago) — unified dashboard\
 **Numbers spoken aloud:** Stage 7 only — windy/dense burned means from `reports/stage7_summary.csv`
 
@@ -9,14 +9,14 @@
 
 ## Before class (checklist)
 
-1. Open Terminal in `~/Desktop/FireGuard AI`  
-2. Activate venv: `source .venv/bin/activate`  
-3. Confirm UI starts: `python -m fireguard.ui` → `http://localhost:8501`  
+1. Open Terminal in `~/Desktop/FireGuard AI`
+2. Activate venv: `source .venv/bin/activate`
+3. Confirm UI starts: `python run.py` → `http://127.0.0.1:8765`
 4. The single FireGuard dashboard opens on **Wind toward homes**.\
 5. Pre-run GA or the integrated comparison if you need it ready before the talk.\
-6. Have backup video file ready on Desktop / USB / Google Drive  
-7. Have `docs/stage8-slides.md` exported to slides PDF (**still TODO for Dec 4**)  
-8. Quiet notifications; charge laptop; plug in if possible  
+6. Have backup video file ready on Desktop / USB / Google Drive
+7. Have `docs/stage8-slides.md` exported to slides PDF (PDF backup is in `output/pdf/`)
+8. Quiet notifications; charge laptop; plug in if possible
 
 ---
 
@@ -27,14 +27,14 @@
 ```bash
 cd ~/Desktop/FireGuard\ AI
 source .venv/bin/activate
-python -m fireguard.ui
+python run.py
 ```
 
 Use the single FireGuard dashboard. See `docs/fireguard-dashboard.md` for its controls.
 
 ### Script (say this while clicking)
 
-**0:00 — Setup (5 s)**  
+**0:00 — Setup (5 s)**
 “I’ll show the same fire under three strategies: no barriers, random barriers, and the genetic algorithm.”
 
 **0:05 — Incident map (15 s)**
@@ -63,7 +63,7 @@ This is a synthetic class demonstration, not operational dispatch guidance.”
 
 ### If GA is too slow in class
 
-- Start GA **before** you introduce the result slide, or  
+- Start GA **before** you introduce the result slide, or
 - Show pre-generated chart `reports/stage7_burned.png` + a short clip of an earlier GA run, then return to live none/random only.
 
 ---
@@ -90,19 +90,19 @@ Record **once** on your Mac before Dec 4. Keep it under ~2 minutes.
 
 ### Option A — QuickTime (built-in, easiest)
 
-1. Open **QuickTime Player** → **File → New Screen Recording**  
-2. Select the browser window with Streamlit (or full screen)  
-3. Turn microphone **on** if you want narration; off if you will narrate live over the silent clip  
+1. Open **QuickTime Player** → **File → New Screen Recording**
+2. Select the browser window with Streamlit (or full screen)
+3. Turn microphone **on** if you want narration; off if you will narrate live over the silent clip
 4. Click record → run the same live script (Wind toward homes → assets/routes → random/GA strategy)\
-5. Stop → **File → Export As → 1080p** (or 720p to keep file small)  
-6. Save as e.g. `FireGuardAI-demo-backup.mp4` on Desktop and copy to Google Drive / USB  
+5. Stop → **File → Export As → 1080p** (or 720p to keep file small)
+6. Save as e.g. `FireGuardAI-demo-backup.mp4` on Desktop and copy to Google Drive / USB
 
 ### Option B — Screenshot toolbar
 
-1. `Cmd + Shift + 5` → **Record Selected Portion**  
-2. Frame the Streamlit window  
-3. Same click-through as live script  
-4. Stop from the menu bar stop button  
+1. `Cmd + Shift + 5` → **Record Selected Portion**
+2. Frame the Streamlit window
+3. Same click-through as live script
+4. Stop from the menu bar stop button
 
 ### Option C — Phone backup of the screen
 
@@ -110,16 +110,16 @@ Only if QuickTime fails: prop phone, record screen + light narration, AirDrop th
 
 ### Video content checklist
 
-- [ ] Title spoken or a text slide at start: “FireGuard AI demo — backup”  
+- [ ] Title spoken or a text slide at start: “FireGuard AI demo — backup”
 - [ ] Scenario name visible (Wind toward homes or Dense dry fuel)\
-- [ ] None → Random → GA in that order  
-- [ ] Compare stats visible (burned / protected / resources)  
-- [ ] One honest sentence: class demo; no NIROPS perimeter claim  
-- [ ] File plays on another machine without your venv  
+- [ ] None → Random → GA in that order
+- [ ] Compare stats visible (burned / protected / resources)
+- [ ] One honest sentence: class demo; no NIROPS perimeter claim
+- [ ] File plays on another machine without your venv
 
 ### Suggested filename
 
-`FireGuardAI-backup-demo-YYYYMMDD.mp4`  
+`FireGuardAI-backup-demo-YYYYMMDD.mp4`
 Example: `FireGuardAI-backup-demo-20261127.mp4`
 
 ---
@@ -134,7 +134,7 @@ Use **only** these Stage 7 suite means (n=3, K=8, pop=8, gens=6):
 | dense_as_built | 0.583 | 0.532 ± 0.098 | 0.397 ± 0.075 |
 | calm / calm_wet | ~0.002 / ~0.001 | same ballpark | same ballpark |
 
-Windy extras: containment ~22 (GA) vs ~28 (random); resources ~5 (GA) vs 8 (random).  
-Tests: **128 passed**. Suite wall time ≈ **3.4 min**.
+Windy extras: containment ~22 (GA) vs ~28 (random); resources ~5 (GA) vs 8 (random).
+Tests: **180 passed** (December 2 verification). Suite wall time ≈ **3.4 min**.
 
 If you forget a number mid-talk, say “GA ranked best on windy and dense in the multi-seed suite” and point at the slide table — do not invent a new percentage.
