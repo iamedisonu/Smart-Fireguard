@@ -51,6 +51,28 @@ Use the single FireGuard dashboard. See `docs/fireguard-dashboard.md` for its co
 - “The GA evaluates candidate firebreak layouts against the CA, including asset hits.”
 - If GA is already prepared, use **Reset incident** to replay that layout.
 
+**1:15 — Why did it choose that? (30 s)**
+- Click **Why?** (next to the status line) → **Firebreak plan** tab.
+- For **None**: "This is the control group: no barriers, so this burned share is what
+  the plans must beat." For **Random**: "Same budget, placed blindly — the table
+  shows each cell is just somewhere, often upwind where it does nothing."
+  For **GA**: "Each cell sits downwind or on the flank, between the fire and a
+  building. The chart shows fitness dropping each generation."
+
+**1:45 — Real weather (15 s)**
+- Settings → **Real weather day (FireCube)** → pick **2021-08-02** (the
+  Varympompi fire). "This is the measured wind, humidity, rain and heat of that
+  day in Attica. Dry, hot, strong north wind — the fire spreads fast."
+
+**2:00 — AI dispatch (40 s)**
+- Turn on **AI dispatch**, press **Play**.
+- Read the **AI ·** caption aloud as it changes: it defends the building with the
+  best value-for-time, pre-wets it, and refills at the hydrant that is cheapest
+  to reach *and* on the way to the next job.
+- Open **Why? → Crew decisions**: every step's choice and reason, in order.
+- "Without the crew this day loses 6 buildings ($44.7M); with AI dispatch, 2
+  ($9.0M)." (reports/dispatch_summary.csv)
+
 **Optional — Integrated comparison**
 - Expand **Compare containment strategies** and press **Compare strategies**.
 - All three use identical starting conditions, weather, seed and applied budget.
@@ -135,6 +157,7 @@ Use **only** these Stage 7 suite means (n=3, K=8, pop=8, gens=6):
 | calm / calm_wet | ~0.002 / ~0.001 | same ballpark | same ballpark |
 
 Windy extras: containment ~22 (GA) vs ~28 (random); resources ~5 (GA) vs 8 (random).
-Tests: **180 passed** (December 2 verification). Suite wall time ≈ **3.4 min**.
+Tests: **187 passed** (December 3 verification). Suite wall time ≈ **1.7 min**.
+AI dispatch, buildings lost (no crew → AI): homes wind 6 → 2; FireCube 2021-08-02 6 ($44.7M) → 2 ($9.0M).
 
 If you forget a number mid-talk, say “GA ranked best on windy and dense in the multi-seed suite” and point at the slide table — do not invent a new percentage.

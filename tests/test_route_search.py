@@ -66,7 +66,8 @@ def test_slow_vehicle_keeps_progress_on_access_roads_at_large_scale():
     s.vehicle_feet_per_step=400
     s.send_crew((33,28),'Water works',s.get_forecast(horizon=1,samples=1))
     s.advance(100)
-    assert s.crew_position==(33,28) and s.crew_status=='Arrived'
+    # Arriving at a building pre-wets it, so the arrived crew reports Watered.
+    assert s.crew_position==(33,28) and s.crew_status=='Watered'
 
 
 def test_ui_refresh_does_not_move_spray_or_resume_paused_simulation():

@@ -1,7 +1,7 @@
 # FireGuard AI - Final Project Report
 
 **AI-Based Wildfire Spread Prediction and Intelligent Containment**  
-**Student:** Edison | **Updated:** December 2, 2026  
+**Student:** Edison | **Updated:** December 3, 2026  
 **Primary course algorithm:** Genetic Algorithm - Local Search and Optimization
 
 ## Purpose and implementation
@@ -62,6 +62,57 @@ than repeating it for each candidate. A local default-scenario measurement fell
 from approximately 1.57 seconds to 0.004 seconds. This is a local timing sample,
 not a general performance guarantee.
 
+## AI crew dispatch, water and real weather
+
+The crew carries a 16-unit tank. Each watering pulse uses one unit; an empty
+tank puts nothing out. Arriving at a hydrant refills it, and arriving at a
+building ahead of the fire pre-wets it (its moisture becomes 1.0, so the CA
+cannot ignite it).
+
+With **AI dispatch** on, the crew plans its own jobs from the current forecast:
+
+1. If water is at or below 3 units, refill at the hydrant that minimizes the
+   Dijkstra travel cost from the crew plus the cost from that hydrant onward to
+   the next job (a test checks this against brute force over every hydrant).
+2. Otherwise defend the reachable threatened building with the highest
+   `value score / (1 + ETA / horizon)`: valuable, threatened and close first.
+3. Otherwise attack the fire from the road point that is cheapest to reach and
+   between the fire and the most valuable building.
+
+Routes keep the two-step safety rule above. The crew replans when idle, low on
+water, or when its target starts burning. Every choice is logged in plain words
+("Step 12: Defending Ridge school: value 2.1, fire in about 6 steps, crew
+arrives in 3") and shown in the dashboard's **Why?** panel, next to a table
+explaining each firebreak cell (downwind, flank or upwind of the fire, distance
+to the nearest building) and the GA's fitness by generation. The same panel
+explains the None and Random layouts, so the control groups can be compared.
+
+**Real weather.** `firecube_weather.py` averages each FireCube day over the
+Attica/Evia window (308 days) into a small JSON file. A day sets the CA's wind
+speed and direction from the measured 10 m u/v wind (m/s, as the Alexandridis
+wind term expects), fuel moisture from humidity and rain, and base spread
+probability from temperature. The moisture and temperature mappings are stated
+assumptions, not calibrations. The town map stays synthetic; only the weather is
+real. Days are listed largest real fire first (2021-08-02, Varympompi).
+
+**Measured effect** (`python -m fireguard.experiments.dispatch`, 80 steps, same
+fire seed with and without the crew; reports/dispatch_summary.csv):
+
+| Conditions | No crew: buildings lost (value) | AI dispatch |
+| --- | ---: | ---: |
+| Wind toward homes | 6 ($44.7M) | 2 ($9.0M) |
+| Calm conditions | 5 ($39.9M) | 3 ($20.8M) |
+| Dense dry fuel | 6 ($44.7M) | 2 ($9.0M) |
+| Wind toward ocean | 6 ($44.7M) | 0 ($0) |
+| FireCube 2021-08-02 | 6 ($44.7M) | 2 ($9.0M) |
+| FireCube 2021-08-15 | 5 ($40.5M) | 1 ($4.2M) |
+| FireCube 2017-08-12 | 6 ($44.7M) | 1 ($4.2M) |
+| FireCube 2019-07-03 | 6 ($44.7M) | 1 ($4.2M) |
+| FireCube 2018-07-22 | 6 ($44.7M) | 1 ($4.2M) |
+
+One seed per condition on one synthetic town; these show the planner works as
+designed, not real-world effectiveness.
+
 ## Real dataset: FireCube
 
 FireCube 1.0, by Ioannis Prapas, Spyros Kondylatos and Ioannis Papoutsis, is the
@@ -104,9 +155,10 @@ budget limit conclusions. Source: reports/stage7_summary.csv and stage7_meta.jso
 
 ## Verification and reproducibility
 
-December 2 checks: **180 unit tests passed** in 82.46 seconds. They include CA,
+December 3 checks: **187 unit tests passed** in 101.7 seconds. They include CA,
 GA, scenario integrity, route costs, A*/Dijkstra agreement, connected shortcuts,
-closures, speed, repeated redraw invariance, watering and batch-step consistency.
+closures, speed, repeated redraw invariance, watering, water use and refills,
+best-hydrant choice, AI dispatch, real-weather mapping and plan explanations.
 Type checking passed the six response/UI modules plus the portable launcher;
 compileall passed. Browser acceptance results are recorded separately in the
 submission validation record; test counts do not imply real-world validation.
@@ -128,9 +180,10 @@ not require downloading the full FireCube file. See README.md for browser checks
 All roads, buildings, prices, hydrants and street-scale conditions are synthetic.
 The CA has no validated spatial/time calibration, terrain slope defaults to flat,
 and neither fire arrival nor route safety is validated. There is no live GIS,
-weather, traffic, fleet, road capacity, tank/refill, pressure or hydraulic model.
-Watering permanently raises modeled moisture and uses an unlimited abstract
-supply; this simplifies suppression and must not be interpreted as real behavior.
+traffic, fleet, road capacity, pressure or hydraulic model; the FireCube weather
+is a daily regional mean, not live street-level weather. The tank and refill are
+abstract units. Watering permanently raises modeled moisture; this simplifies
+suppression and must not be interpreted as real behavior.
 The one-cell hazard buffer and hose radius are model rules, not safety standards.
 Ocean cells are nonburnable in this demo; that does not establish a universal
 real-world dispatch rule. GA optimizes modeled firebreaks, not guaranteed safe

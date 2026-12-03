@@ -15,6 +15,7 @@ from fireguard.ca.grid import CellState
 from fireguard.response.map_view import incident_svg
 from fireguard.response.planning import Forecast, ResponseSession, SCENARIOS, STRATEGIES, forecast, rank_assets
 
+from fireguard.data.firecube_weather import compass, day_label, load_daily_weather, ranked_days, weather_to_ca
 from fireguard.response.roads import Point, route_length, distance_label, route_edges, route_cost
 from fireguard.ui.incident_map import incident_map
 
@@ -68,6 +69,34 @@ def _apply_weather() -> None:
     session.scenario_name = 'Custom conditions' if custom or name not in SCENARIOS else name
     st.session_state['incident_scenario'] = session.scenario_name
     _sync_strategy_controls()
+
+
+def _apply_weather_day() -> None:
+    date = st.session_state.get('response_weather_day')
+    day = next((d for d in load_daily_weather() if d['date'] == date), None)
+    if day is None:
+        return
+    session = _session()
+    session.apply_weather_day(day)
+    ca = weather_to_ca(day)
+    # Show the nearest slider positions; the session keeps the exact real values.
+    st.session_state['response_wind'] = min(DIRECTIONS, key=lambda k: abs((DIRECTIONS[k]-ca['wind_direction_deg']+180) % 360 - 180))
+    st.session_state['response_speed'] = min(12.0, round(ca['wind_speed']*2)/2)
+    st.session_state['response_moisture'] = round(ca['moisture']/.02)*.02
+    st.session_state['incident_scenario'] = 'Custom conditions'
+    _sync_strategy_controls()
+
+
+def _toggle_auto() -> None:
+    session = _session()
+    session.auto_dispatch = bool(st.session_state.get('response_auto'))
+    if not session.auto_dispatch:
+        session.mission_reason = ''
+        return
+    prediction = session.get_forecast(horizon=session.navigation_horizon, samples=session.navigation_samples)
+    session.auto_step(prediction, threshold=session.route_threshold)
+    if session.crew_status in ('Moving', 'Rerouted', 'Watering') and not session.running:
+        session.toggle_playback()
 
 
 def _apply_strategy() -> None:
@@ -129,7 +158,10 @@ def _data_dialog() -> None:
                    'assets':[asdict(a) for a in session.assets],
                    'hydrants':[asdict(h) for h in session.hydrants],
                    'crew':{'start':session.staging,'position':session.crew_position,'destination':session.crew_destination,'target':session.crew_target,'status':session.crew_status,
-                           'watered_cells':sorted(session.watered_cells),'extinguished':session.extinguished},
+                           'watered_cells':sorted(session.watered_cells),'extinguished':session.extinguished,
+                           'water':session.water,'tank_capacity':session.tank_capacity,'ai_dispatch':session.auto_dispatch,
+                           'mission':session.mission_reason,'protected_assets':sorted(session.protected_assets)},
+                   'weather_day':session.weather_day,
                    'roads':[{'name':r.name,'points':r.points} for r in session.mapped_roads()], 'forecast_horizon':prediction.horizon,
                    'forecast_samples':prediction.samples, 'road_closures':sorted(session.closures),
                    'route_exclusion_runs':st.session_state.get('route_runs',3),
@@ -164,6 +196,13 @@ def _settings() -> tuple[bool,float]:
         options = list(SCENARIOS) + ['Custom conditions']
         st.selectbox('Conditions',options,index=None if 'incident_scenario' in st.session_state else 0,
                      key='incident_scenario',on_change=_change_scenario,required=True,persist_state='session')
+        days = ranked_days(load_daily_weather())
+        if days:
+            labels = {d['date']: day_label(d) for d in days}
+            st.selectbox('Real weather day (FireCube)',list(labels),format_func=lambda d: labels[d],index=None,
+                         placeholder='Pick a real day from the dataset',key='response_weather_day',
+                         on_change=_apply_weather_day,persist_state='session',
+                         help='Real daily wind, humidity, temperature and rain from FireCube (Attica / Evia, 2017–2021), applied to the synthetic town. Real fire days are listed first.')
         with st.form('response_conditions',border=False):
             st.selectbox('Wind toward',list(DIRECTIONS),index=None if 'response_wind' in st.session_state else 0,
                          key='response_wind',required=True,persist_state='session')
@@ -279,14 +318,24 @@ def _draw_dashboard(session:ResponseSession,horizon:int,show:bool,threshold:floa
     fight_route = bool(st.session_state.get('response_preview_fire')) and session.crew_target is not None
     if fight_route and session.crew_target is not None:
         target,target_name = session.crew_target,'Active fire'
+    if session.auto_dispatch and session.crew_target is not None:
+        # Show the job the AI chose, not the asset last clicked.
+        target,target_name = session.crew_target,session.crew_destination
+        fight_route = session.crew_destination == 'Active fire'
     route = session.route(
         target, prediction, threshold=threshold, approach_fire=fight_route,
     )
     map_col,assets = st.columns([3.2,1],gap='medium')
     with map_col:
         state = 'Playing' if session.running else 'Paused' if np.any(session.sim.grid == CellState.BURNING) else 'Fire out'
-        status_col,edit_col = st.columns([3,1],vertical_alignment='center')
+        status_col,why_col,edit_col = st.columns([2.4,.8,1],vertical_alignment='center')
+        with why_col:
+            _why_panel(session)
         status_col.caption(f'{state} · step {session.motion_tick} · {len(session.barriers)} firebreak cells · demo scale {session.feet_per_cell:g} ft/cell')
+        if session.weather_day:
+            ca = weather_to_ca(session.weather_day)
+            status_col.caption(f"Real weather · FireCube {session.weather_day['date']} · {session.weather_day['temperature_c']:.0f} °C · "
+                               f"humidity {session.weather_day['humidity']:.2f} · wind {ca['wind_speed']:.1f} m/s toward {compass(ca['wind_direction_deg'])}")
         with edit_col.popover('Edit map',icon=':material/edit_location_alt:'):
             for action in ('Inspect','Buildings','Fire start','Crew start','Crew end'):
                 st.button(action,key=f'map_mode_{action}',width='stretch',
@@ -313,6 +362,13 @@ def _draw_dashboard(session:ResponseSession,horizon:int,show:bool,threshold:floa
                               type='primary' if a.id == selected else 'secondary',on_click=_select_asset,args=(a.id,))
                     st.caption(f'{a.kind} · ${a.value/1_000_000:.1f}M')
             fighting = session.crew_destination == 'Active fire'
+            with st.container(horizontal=True,gap='small'):
+                st.toggle('AI dispatch',value=session.auto_dispatch,key='response_auto',on_change=_toggle_auto,
+                          help='The crew picks its own jobs: defend the most valuable building it can reach before the fire, '
+                               'refill at the best hydrant, and attack the flames heading toward value.')
+                st.caption(f':material/water_drop: Water {max(session.water,0)}/{session.tank_capacity}')
+            if session.mission_reason:
+                st.caption(f'AI · {session.mission_reason}')
             st.caption(
                 f'Crew → {target_name} · model route'
                 + (' · firefighting' if fighting else '')
@@ -387,6 +443,50 @@ def _draw_dashboard(session:ResponseSession,horizon:int,show:bool,threshold:floa
                     _dispatch_to_fire(prediction, threshold)
                     st.rerun()
 
+
+
+def _why_panel(session: ResponseSession) -> None:
+    """The reasoning behind the firebreak plan and the crew's jobs, for a live demo."""
+    key = (session.strategy, tuple(map(tuple, session.barriers)), session.budget,
+           json.dumps({k: session.scenario[k] for k in ('wind_speed', 'wind_direction_deg', 'moisture', 'p_h', 'ignition_cells')}),
+           tuple(a.cell for a in session.assets))
+    cached = st.session_state.get('response_why')
+    if not cached or cached[0] != key:
+        cached = (key, session.explain_layout())
+        st.session_state['response_why'] = cached
+    why = cached[1]
+    with st.popover('Why?', icon=':material/psychology:', help='The reasoning behind the firebreak plan and each crew decision'):
+        plan_tab, crew_tab = st.tabs(['Firebreak plan', 'Crew decisions'])
+        with plan_tab:
+            st.markdown(why['summary'])
+            st.markdown(_table(why['scores']))
+            if why['history']:
+                st.caption('GA fitness by generation (lower is better)')
+                import altair as alt
+                history = pd.DataFrame(why['history']).reset_index(names='Generation').melt(
+                    'Generation', var_name='Series', value_name='Fitness')
+                st.altair_chart(alt.Chart(history).mark_line(point=True).encode(
+                    x=alt.X('Generation:O'), y=alt.Y('Fitness:Q', scale=alt.Scale(zero=False)),
+                    color=alt.Color('Series:N', title=None)).properties(height=170), width='stretch')
+            if why['cells']:
+                st.markdown(_table(why['cells']))
+        with crew_tab:
+            if session.auto_dispatch:
+                st.caption('AI dispatch ranks threatened buildings by model probability × urgency × consequence '
+                           '(people, critical service, value), drives the fastest safe road route (A*), and only '
+                           'enters the fire\'s projected path if it gets there 2 steps first.')
+            else:
+                st.caption('Turn on AI dispatch to let the crew choose its own jobs and explain each one here.')
+            for entry in reversed(session.decisions):
+                st.markdown(f'- {entry}')
+
+
+def _table(rows: list[dict]) -> str:
+    """A small Markdown table (keeps the default view free of data grids)."""
+    head = list(rows[0])
+    lines = ['| ' + ' | '.join(head) + ' |', '|' + ' --- |' * len(head)]
+    lines += ['| ' + ' | '.join(str(r[k]) for k in head) + ' |' for r in rows]
+    return '\n'.join(lines)
 
 
 def _set_map_mode(mode: str) -> None:
