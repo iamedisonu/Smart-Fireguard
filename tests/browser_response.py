@@ -1,11 +1,13 @@
 """Minimal one-screen layout, truthful labels and complete user workflows."""
 import asyncio
 import json
+import os
 from pathlib import Path
 
 from playwright.async_api import async_playwright, expect
 
 OUT = Path(__file__).resolve().parents[1] / 'reports'
+URL = os.environ.get('FIREGUARD_URL','http://127.0.0.1:8765')
 
 
 async def idle(page):
@@ -13,12 +15,19 @@ async def idle(page):
 
 
 async def choose(page,label,option):
+    await idle(page)
     field = page.get_by_role('combobox',name=label,exact=True)
     await field.click()
     await field.fill(option)
-    await field.press('ArrowDown')
     target = page.get_by_role('option',name=option,exact=True)
-    await expect(target).to_have_count(1)
+    # React may finish the popover rerender between focus and typing.
+    # Reopen the filtered list with the keyboard once its input is stable.
+    for _ in range(20):
+        await field.press('ArrowDown')
+        if await target.count():
+            break
+        await page.wait_for_timeout(100)
+    await expect(target).to_have_count(1,timeout=15000)
     for _ in range(20):
         if await field.get_attribute('aria-activedescendant') == await target.get_attribute('id'):
             break
@@ -72,7 +81,7 @@ async def main():
         page=await browser.new_page(viewport={'width':1366,'height':768})
         errors=[]
         page.on('pageerror',lambda e:errors.append(str(e)))
-        await page.goto('http://127.0.0.1:8765')
+        await page.goto(URL)
         svg=page.locator('svg[aria-label="Synthetic fire model map"]')
         await expect(svg).to_be_visible(timeout=60000)
         await expect(page.locator('[data-asset]')).to_have_count(6)
@@ -84,18 +93,36 @@ async def main():
         await expect(page.locator('[data-route-distance]')).to_contain_text('1,021 ft')
         await page.screenshot(path=str(OUT/'fireguard-minimal-desktop.png'),full_page=True)
         await page.get_by_role('button',name='Send → Water',exact=True).click()
-        await expect(page.get_by_text('Simulated crew · Moving',exact=False)).to_be_visible()
+        await expect(page.locator('p').filter(has_text='Simulated crew · Moving')).to_be_visible()
         initial=await export(page)
         await page.get_by_role('button',name='Step',exact=True).click()
-        await expect(page.get_by_text('Paused · step 1',exact=False)).to_be_visible()
+        await expect(page.locator('p').filter(has_text=f"Paused · step {initial['simulation_step']+1}")).to_be_visible()
         moving=await export(page)
+        assert moving['simulation_step']==initial['simulation_step']+1
         assert moving['crew']['position']!=initial['crew']['position']
         await page.get_by_role('button',name='Reset',exact=True).click()
-        await expect(page.get_by_text('Simulated crew · At staging',exact=False)).to_be_visible()
+        await expect(page.locator('p').filter(has_text='Simulated crew · At staging')).to_be_visible()
         await page.locator('[data-hydrant="H3"]').click()
         await expect(page.get_by_text('Crew → H3 hydrant · model route',exact=True)).to_be_visible()
         assert all('Unverified' in h['supply'] for h in (await export(page))['hydrants'])
         print('PASS: one desktop screen, curved roads, US point-to-point distance, hydrant selection and crew movement',flush=True)
+
+        await page.get_by_text('AI dispatch',exact=True).click()
+        await expect(page.locator('[data-truck]')).to_have_count(2)  # trucks 2 and 3 beside truck 1
+        await expect(page.locator('p').filter(has_text='AI · Truck')).to_be_visible(timeout=30000)
+        await page.wait_for_timeout(6000)
+        await idle(page)
+        assert await page.get_by_role('main').evaluate('(e)=>e.scrollHeight<=e.clientHeight+2')
+        fleet=(await export(page))['crew']['fleet']
+        assert len(fleet)==3 and len({tuple(c['station']) for c in fleet})==3
+        if await page.get_by_role('button',name='Pause',exact=True).count():
+            await page.get_by_role('button',name='Pause',exact=True).click()
+            await idle(page)
+        await page.get_by_text('AI dispatch',exact=True).click()
+        await idle(page)
+        await page.get_by_role('button',name='Reset',exact=True).click()
+        await expect(page.locator('p').filter(has_text='Simulated crew · At staging')).to_be_visible()
+        print('PASS: three AI trucks on one screen, each from its own station',flush=True)
 
         await page.locator('[data-asset="E"]').click()
         await expect(page.get_by_text('Crew → Water works · model route',exact=True)).to_be_visible()
@@ -110,6 +137,7 @@ async def main():
         await page.get_by_role('button',name='Settings',exact=True).click()
         await choose(page,'Closed roads','East access')
         await page.keyboard.press('Escape');await page.keyboard.press('Escape')
+        await idle(page)  # the closure rerun must finish before the badge is read
         await expect(page.get_by_text('No model route',exact=False)).to_be_visible()
         await expect(page.get_by_role('button',name='Send → Water',exact=True)).to_be_disabled()
         print('PASS: road closure detour and blocked-route feedback',flush=True)
@@ -117,7 +145,7 @@ async def main():
 
         page=await browser.new_page(viewport={'width':1366,'height':768})
         page.on('pageerror',lambda e:errors.append(str(e)))
-        await page.goto('http://127.0.0.1:8765')
+        await page.goto(URL)
         await expect(page.locator('[data-asset="A"]')).to_be_visible(timeout=60000)
         await page.get_by_role('button',name='Settings',exact=True).click()
         await choose(page,'Conditions','Wind toward ocean')
@@ -165,7 +193,7 @@ async def main():
         await expect(page.locator('[data-destination]')).to_be_visible()
         await expect(page.get_by_role('button',name='Send → map pin',exact=True)).to_be_enabled()
         await page.get_by_role('button',name='Send → map pin',exact=True).click()
-        await expect(page.get_by_text('Simulated crew · Moving',exact=False)).to_be_visible()
+        await expect(page.locator('p').filter(has_text='Simulated crew · Moving')).to_be_visible()
         payload=await export(page)
         assert payload['scenario']['ignition_cells']==[[9,10]]
         assert payload['crew']['start']!=[44,28]
@@ -174,8 +202,9 @@ async def main():
         assert 'Synthetic' in payload['notice'] and 'not safety-verified' in payload['notice']
         await page.screenshot(path=str(OUT/'fireguard-interactive-desktop.png'),full_page=True)
         await page.get_by_role('button',name='Step',exact=True).click()
-        await expect(page.get_by_text('Paused · step 1',exact=False)).to_be_visible()
+        await expect(page.locator('p').filter(has_text=f"Paused · step {payload['simulation_step']+1}")).to_be_visible()
         advanced=await export(page)
+        assert advanced['simulation_step']==payload['simulation_step']+1
         assert advanced['crew']['position']!=payload['crew']['position']
         await page.get_by_role('button',name='Play',exact=True).click()
         await expect(page.get_by_role('button',name='Pause',exact=True)).to_be_visible()

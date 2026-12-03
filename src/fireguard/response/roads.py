@@ -42,9 +42,14 @@ def edge_cells(a: Point, b: Point) -> frozenset[Cell]:
 class Road:
     name: str
     points: tuple[Point, ...]
+    speed_factor: float = 1.0
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.speed_factor) or self.speed_factor <= 0:
+            raise ValueError('Road speed factor must be positive and finite')
 
 
-def curved_road(name: str, a: Point, b: Point, bend: float) -> Road:
+def curved_road(name: str, a: Point, b: Point, bend: float, *, speed_factor: float = 1.0) -> Road:
     dx, dy = b[0]-a[0], b[1]-a[1]
     length = math.hypot(dx, dy)
     bend = max(-length*.3,min(bend,length*.3))
@@ -53,7 +58,7 @@ def curved_road(name: str, a: Point, b: Point, bend: float) -> Road:
     points = tuple((round((1-t)**2*a[0]+2*(1-t)*t*control[0]+t*t*b[0], 4),
                     round((1-t)**2*a[1]+2*(1-t)*t*control[1]+t*t*b[1], 4))
                    for t in (i/steps for i in range(steps+1)))
-    return Road(name, points)
+    return Road(name, points, speed_factor)
 
 
 @lru_cache(maxsize=1)
@@ -74,20 +79,21 @@ def demo_roads() -> tuple[Road, ...]:
         ('North connector',(28,11),((22,6),(22,16),(34,6))),
     ):
         for i,corner in enumerate(corners):
-            roads.append(curved_road(name,center,corner,.5 if i%2 else -.5))
+            roads.append(curved_road(name,center,corner,.5 if i%2 else -.5,speed_factor=.8))
     return tuple(roads)
 
 
 ROAD_NAMES = tuple(dict.fromkeys(r.name for r in demo_roads()))
 
 
+@lru_cache(maxsize=32)
 def with_access_roads(destinations: tuple[Cell, ...]) -> tuple[Road, ...]:
     roads = list(demo_roads())
     nodes = {p for r in roads for p in r.points}
     for i,target in enumerate(destinations):
         if target not in nodes:
-            nearest = min(nodes,key=lambda p:math.dist(p,target))
-            roads.append(curved_road(f'Building access {i+1}',nearest,target,.25))
+            nearest = min(nodes,key=lambda p:(math.dist(p,target),p))
+            roads.append(curved_road(f'Building access {i+1}',nearest,target,.25,speed_factor=.4))
     return tuple(roads)
 
 
@@ -95,37 +101,99 @@ def road_cells(roads: tuple[Road, ...]) -> set[Cell]:
     return {cell for road in roads for a,b in zip(road.points,road.points[1:]) for cell in edge_cells(a,b)}
 
 
-def find_route(roads: tuple[Road, ...], start: Point, goal: Point,
-               blocked: set[Cell], closures: set[str]) -> list[Point] | None:
-    """Dijkstra minimizes geometric model distance; closures remove edges."""
-    graph: dict[Point,list[tuple[Point,float]]] = {}
+@dataclass(frozen=True)
+class Edge:
+    end: Point
+    length: float
+    travel_cost: float
+    road: str
+    footprint: frozenset[Cell]
+
+
+@lru_cache(maxsize=32)
+def road_graph(roads: tuple[Road, ...]) -> dict[Point,tuple[Edge,...]]:
+    """Cache geometry only; every search still checks current hazards/closures."""
+    graph: dict[Point,list[Edge]] = {}
     for road in roads:
-        if road.name in closures:
-            continue
         for a,b in zip(road.points,road.points[1:]):
-            if edge_cells(a,b) & blocked:
-                continue
             distance = math.dist(a,b)
-            graph.setdefault(a,[]).append((b,distance))
-            graph.setdefault(b,[]).append((a,distance))
-    if start not in graph or goal not in graph:
-        return None
-    queue = [(0.0,start)]
+            footprint = edge_cells(a,b)
+            graph.setdefault(a,[]).append(Edge(b,distance,distance/road.speed_factor,road.name,footprint))
+            graph.setdefault(b,[]).append(Edge(a,distance,distance/road.speed_factor,road.name,footprint))
+    return {node:tuple(edges) for node,edges in graph.items()}
+
+
+@dataclass
+class SearchResult:
+    start: Point
+    costs: dict[Point,float]
+    parents: dict[Point,Point]
+    expanded: int
+
+    def path_to(self, goal: Point) -> list[Point] | None:
+        if goal not in self.costs:
+            return None
+        path = [goal]
+        while path[-1] != self.start:
+            path.append(self.parents[path[-1]])
+        return path[::-1]
+
+
+def search_roads(roads: tuple[Road,...], start: Point, blocked: set[Cell],
+                 closures: set[str], *, goal: Point | None = None,
+                 algorithm: str = 'astar', metric: str = 'distance') -> SearchResult:
+    """A* for one destination; Dijkstra for all destinations or as a reference.
+
+    The straight-distance heuristic is a lower bound on the sum of road lengths.
+    For travel cost it is divided by the greatest modeled road speed factor.
+    """
+    if algorithm not in ('astar','dijkstra') or metric not in ('distance','travel'):
+        raise ValueError('Unknown route algorithm or cost metric')
+    graph = road_graph(roads)
+    if start not in graph or cell_at(start) in blocked or (goal is not None and cell_at(goal) in blocked):
+        return SearchResult(start,{}, {},0)
+    maximum = max((r.speed_factor for r in roads),default=1.0) if metric=='travel' else 1.0
+    def heuristic(node: Point) -> float:
+        return math.dist(node,goal)/maximum if goal is not None and algorithm=='astar' else 0.0
+    queue = [(heuristic(start),0.0,start)]
     distances = {start:0.0}
     parents: dict[Point,Point] = {}
+    expanded = 0
     while queue:
-        cost,node = heapq.heappop(queue)
+        _,cost,node = heapq.heappop(queue)
         if cost > distances[node]:
             continue
+        expanded += 1
         if node == goal:
-            path = [goal]
-            while path[-1] != start:
-                path.append(parents[path[-1]])
-            return path[::-1]
-        for neighbor,distance in graph[node]:
+            break
+        for edge in graph[node]:
+            if edge.road in closures or edge.footprint & blocked:
+                continue
+            distance = edge.travel_cost if metric=='travel' else edge.length
             new = cost+distance
-            if new < distances.get(neighbor,float('inf')):
-                distances[neighbor] = new
-                parents[neighbor] = node
-                heapq.heappush(queue,(new,neighbor))
-    return None
+            if new < distances.get(edge.end,float('inf')):
+                distances[edge.end] = new
+                parents[edge.end] = node
+                heapq.heappush(queue,(new+heuristic(edge.end),new,edge.end))
+    return SearchResult(start,distances,parents,expanded)
+
+
+def find_route(roads: tuple[Road, ...], start: Point, goal: Point,
+               blocked: set[Cell], closures: set[str], *, algorithm: str = 'astar',
+               metric: str = 'distance') -> list[Point] | None:
+    return search_roads(roads,start,blocked,closures,goal=goal,algorithm=algorithm,metric=metric).path_to(goal)
+
+
+def route_edges(roads: tuple[Road,...], path: list[Point], closures: set[str] | None = None) -> list[Edge]:
+    graph = road_graph(roads)
+    edges = []
+    for a,b in zip(path,path[1:]):
+        options = [e for e in graph.get(a,()) if e.end==b and e.road not in (closures or set())]
+        if not options:
+            raise ValueError('Route contains a missing or closed road connection')
+        edges.append(min(options,key=lambda e:e.travel_cost))
+    return edges
+
+
+def route_cost(roads: tuple[Road,...], path: list[Point], *, metric: str = 'travel') -> float:
+    return sum(e.travel_cost if metric=='travel' else e.length for e in route_edges(roads,path))

@@ -12,10 +12,39 @@ _MAP = st.components.v2.component(
     [data-asset], [data-hydrant] { pointer-events:bounding-box; }
     ''',
     js='''
+const instances=new WeakMap();
 export default function({data,parentElement,setTriggerValue}) {
+  let state=instances.get(parentElement);
+  if (!state) {state={id:null,animation:null,raf:null};instances.set(parentElement,state);}
+  if (state.raf) cancelAnimationFrame(state.raf);
   const root=parentElement.querySelector('#map');
   root.innerHTML=data.svg;
   const svg=root.querySelector('svg');
+  const crew=svg.querySelector('[data-crew]');
+  const motion=data.motion || {};
+  if (motion.id!==state.id) {
+    state.id=motion.id;
+    state.animation=motion.path?.length>1 ? {path:motion.path,costs:motion.costs||[],start:performance.now()} : null;
+  }
+  if (crew && state.animation && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    const animation=state.animation;
+    const lengths=animation.path.slice(1).map((p,i)=>animation.costs[i] ?? Math.hypot(p[0]-animation.path[i][0],p[1]-animation.path[i][1]));
+    const total=lengths.reduce((a,b)=>a+b,0);
+    const draw=now=>{
+      const progress=Math.min(1,Math.max(0,(now-animation.start)/600));
+      let distance=progress*total,index=0;
+      while(index<lengths.length-1 && distance>lengths[index]) {distance-=lengths[index];index++;}
+      const a=animation.path[index],b=animation.path[index+1];
+      const ratio=lengths[index]>0?Math.min(1,distance/lengths[index]):1;
+      const x=(a[0]+(b[0]-a[0])*ratio+.5)*20,y=(a[1]+(b[1]-a[1])*ratio+.5)*16;
+      const cx=Number(crew.dataset.cx),cy=Number(crew.dataset.cy);
+      crew.setAttribute('transform',`translate(${x-cx},${y-cy})`);
+      crew.dataset.animating=progress<1?'true':'false';
+      crew.querySelector('[data-truck-body]')?.setAttribute('transform',`rotate(${Math.atan2((b[1]-a[1])*16,(b[0]-a[0])*20)*180/Math.PI} ${cx} ${cy})`);
+      if(progress<1) state.raf=requestAnimationFrame(draw);
+    };
+    draw(performance.now());
+  }
   let drag=null;
   const position=e=>{
     const p=new DOMPoint(e.clientX,e.clientY).matrixTransform(svg.getScreenCTM().inverse());
@@ -76,11 +105,13 @@ export default function({data,parentElement,setTriggerValue}) {
       }
     };
   }
+  return ()=>{if(state.raf) cancelAnimationFrame(state.raf);};
 }
 ''',
 )
 
 
-def incident_map(svg: str, *, mode: str, nodes: list[tuple[float,float]], revision: int, on_event: Callable[[], None]) -> None:
-    _MAP(data={'svg':svg,'mode':mode,'nodes':nodes,'revision':revision},
+def incident_map(svg: str, *, mode: str, nodes: list[tuple[float,float]], revision: int,
+                 on_event: Callable[[], None], motion: dict | None = None) -> None:
+    _MAP(data={'svg':svg,'mode':mode,'nodes':nodes,'revision':revision,'motion':motion},
          key='incident_map',on_event_change=on_event)

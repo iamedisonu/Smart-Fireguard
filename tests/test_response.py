@@ -80,3 +80,19 @@ def test_wind_and_reset_rebuild_state_and_clear_deployments():
     assert session.sim.params.wind_direction_deg == 180
     assert session.sim.params.wind_speed == 8
     assert np.all(session.sim.moisture_map == 0.4)
+
+
+def test_crew_defends_a_forecast_asset_only_when_it_arrives_first():
+    """Crews protect structures ahead of the fire, never into its modeled arrival."""
+    session = ResponseSession()
+    pred = forecast(session.sim, horizon=1, samples=1)
+    asset = next(a for a in session.assets if a.name == 'Cedar homes')
+    x, y = asset.cell
+    pred.probability[y, x] = 1.0
+    pred.arrival[y, x] = 1  # fire there next step: the crew cannot beat it
+    assert session.route(asset.cell, pred, threshold=0.5) is None
+    pred.arrival[y, x] = 1_000  # fire far behind the crew: defend the homes
+    route = session.route(asset.cell, pred, threshold=0.5)
+    assert route is not None and tuple(route[-1]) == tuple(asset.cell)
+    # A route straight at an active fire edge still stays out of the burning buffer.
+    assert (12, 14) in route_hazards(session.sim, pred, threshold=0.5, tight=True)
