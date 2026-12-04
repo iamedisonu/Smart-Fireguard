@@ -417,7 +417,7 @@ def _stats_lines(session: UISession) -> list[tuple[str, tuple[int, int, int]]]:
     barriers = int(counts.get("barrier", 0))
     run_color = OK if session.running else (ACCENT if session.status == "paused" else MUTED)
     lines: list[tuple[str, tuple[int, int, int]]] = [
-        (f"FireGuard AI  ·  {session.scenario_id}", ACCENT),
+        (f"Smart Fireguard  ·  {session.scenario_id}", ACCENT),
         (
             f"{'PLAYING' if session.running else session.status.upper()}   "
             f"step {snap['step']}",
@@ -861,7 +861,7 @@ def run_app(
     """Open the interactive window. Blocks until quit."""
     pygame = _try_import_pygame()
     pygame.init()
-    pygame.display.set_caption("FireGuard AI — Stage 6 · teachable demo")
+    pygame.display.set_caption("Smart Fireguard — Stage 6 · teachable demo")
     pygame.mouse.set_visible(True)
 
     session = UISession(scenario_id=scenario_id)

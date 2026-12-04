@@ -161,3 +161,50 @@ def test_moving_crew_retargets_when_fire_leaves_its_destination(monkeypatch):
     s.update_crew(pred)
     assert s.crew_target==(34,6)
     assert s.crew_position[0]<44 and s.crew_position[1]<10
+
+
+def test_random_never_falls_back_to_an_away_from_fire_tour():
+    roads=(Road('Backward only',((0,0),(-10,0),(-10,10),(4,10),(4,0))),)
+    assert find_route(roads,(0,0),(4,0),set(),set(),algorithm='random') is None
+    assert find_route(roads,(0,0),(4,0),set(),set(),algorithm='astar')
+
+
+def test_vehicle_remembers_heading_when_tick_geometry_is_cleared():
+    s=quiet_session()
+    s.send_crew((34,28),'Water works',s.get_forecast(horizon=1,samples=1))
+    s.advance()
+    heading=s.crew.heading
+    assert math.hypot(*heading)>0
+    s.crew_travelled=[]
+    assert s.crew.heading==heading
+
+
+def test_numbered_building_does_not_block_a_road():
+    s=quiet_session()
+    goal=s.assets[0].cell
+    prediction=s.get_forecast(horizon=1,samples=1)
+    for algorithm in ('random','astar'):
+        s.route_algorithm=algorithm
+        route=s.route(goal,prediction,approach_fire=True)
+        assert route and route[-1]==goal
+
+
+def test_individual_truck_starts_and_mileage_reset_independently_of_layout():
+    s=ResponseSession(fleet_size=3)
+    initial=[c.station for c in s.crews]
+    s.place_crew_start(1,(34,6))
+    assert s.crews[0].station==initial[0] and s.crews[2].station==initial[2]
+    assert s.crews[1].station==(34,6)
+    s.restart()
+    assert s.crews[1].station==(34,6)
+    s.route_algorithm='astar'
+    pred=forecast(s.sim,horizon=1,samples=1)
+    s.send_crew((34,28),'Water works',pred)
+    s.advance()
+    assert s.crews[0].distance_ft == pytest.approx(route_length(s.crews[0].travelled)*s.feet_per_cell)
+    assert s.crews[0].distance_ft>0 and s.crews[1].distance_ft==0
+    distance=s.crews[0].distance_ft
+    s.refresh_routes(pred)
+    assert s.crews[0].distance_ft==distance
+    s.restart()
+    assert all(c.distance_ft==0 for c in s.crews)

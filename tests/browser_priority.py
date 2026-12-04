@@ -18,7 +18,7 @@ async def main():
         await expect(page.get_by_text('Top priority',exact=True)).to_have_count(0)
         await expect(page.get_by_text('All 12 assets',exact=True)).to_have_count(0)
         await expect(page.get_by_role('button',name='Step',exact=True)).to_have_count(0)
-        await expect(page.get_by_text(re.compile(r'Wind 6\.7 mph east · Fire'))).to_be_visible()
+        await expect(page.get_by_text(re.compile(r'Wind [0-9.]+ mph east · Fire'))).to_be_visible()
         await idle(page)
         assert await page.locator('main').evaluate('(e)=>e.scrollHeight<=e.clientHeight+2')
         initial = await export(page)
@@ -34,7 +34,7 @@ async def main():
         advanced = await export(page)
         assert advanced['fire_front_advance_ft_per_update']>=0
         assert advanced['fire_growth_acres_per_update']>=0
-        assert 6.5<advanced['wind_mph']<7  # default 3 m/s
+        assert advanced['wind_mph']==initial['wind_mph']
         await expect(page.get_by_text(re.compile(r'Wind .* · Fire (?:out|[\d,]+ ft/step)'))).to_be_visible()
         assert await page.locator('main').evaluate('(e)=>e.scrollHeight<=e.clientHeight+2')
         await page.screenshot(path=str(OUT/'fireguard-values-wind-splits.png'),full_page=True)

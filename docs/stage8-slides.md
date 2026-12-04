@@ -1,6 +1,6 @@
-# FireGuard AI — Presentation (6–8 minutes)
+# Smart Fireguard — Presentation (6–8 minutes)
 
-## 1. FireGuard AI
+## 1. Smart Fireguard
 
 Where could a fire spread next, and which assets can a crew reach in time?
 

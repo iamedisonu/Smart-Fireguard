@@ -80,7 +80,7 @@ def test_chrome_buttons_presets_and_mode_click():
     assert session.mode is InterventionMode.GA
 
     lines = _stats_lines(session)
-    assert any("FireGuard AI" in t for t, _ in lines)
+    assert any("Smart Fireguard" in t for t, _ in lines)
 
 
 def test_legend_wind_meter_compare_draw():

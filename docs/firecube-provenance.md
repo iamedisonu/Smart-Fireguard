@@ -47,8 +47,9 @@ hashes are produced by the training command, not handwritten.
 The editable street simulation remains synthetic. Its property values, roads,
 hydrants, assumed feet-per-cell scale and crew motion do not come from FireCube.
 The CA is not calibrated by this baseline, and the GA currently optimizes
-firebreak placements, not a real fleet dispatch schedule. The Data dialog
-separates scenario output from the historical FireCube model results.
+firebreak placements, not a real fleet dispatch schedule. The dashboard compares
+Random and A* vehicle routing without firebreaks. Historical FireCube results
+are generated separately by the optional data pipeline.
 
 The initial ignition-point experiment is archived under `reports/firecube-ignition-exploratory/`. It had very few positive labels and is not the main hazard model. Its original subset and hash are preserved alongside the expanded subset.
 

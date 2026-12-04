@@ -251,7 +251,7 @@ def test_fleet_splits_fire_equally_and_avoids_going_behind():
     assert all(t[0] >= fc_x for t in targets)
 
 
-def test_only_optimize_falls_back_behind_fire_when_forced():
+def test_both_modes_attack_reachable_flank_when_front_is_blocked():
     s = ResponseSession(fleet_size=3)
     pred = s.get_forecast(horizon=10, samples=3)
     # Force all front-side road nodes around the fire to be blocked by fire/hazards.
@@ -265,8 +265,40 @@ def test_only_optimize_falls_back_behind_fire_when_forced():
         return orig_route(target, prediction, threshold=threshold, approach_fire=approach_fire)
 
     s.route = front_blocked_route
-    assert s.fire_approach_target(pred) is None
-
+    fallback = s.fire_approach_target(pred)
+    assert fallback is not None and fallback[0][0] < fc_x
     s.route_algorithm = 'astar'
     fallback = s.fire_approach_target(pred)
     assert fallback is not None and fallback[0][0] < fc_x
+
+
+def test_close_burning_flank_is_not_abandoned_to_preserve_heading():
+    s = ResponseSession(budget=0)
+    s.sim.grid.fill(CellState.FUEL)
+    s.sim.grid[16,14] = CellState.BURNING
+    s.sim.grid[16,31] = CellState.BURNING
+    s.crew.position = (22,16)
+    s.crew.heading = (1.0,0.0)
+    s.route_algorithm = 'astar'
+    pred = s.get_forecast(horizon=1,samples=1)
+    target = s.fire_approach_target(pred)
+    assert target is not None and target[0][0] < 22
+
+
+def test_fire_out_finishes_stale_moving_and_spraying_missions():
+    s = ResponseSession(fleet_size=3,budget=0)
+    s.sim.grid.fill(CellState.FUEL)
+    s.sim.moisture_map.fill(1.0)
+    s.sim.grid[16,14] = CellState.BURNING
+    for crew in s.crews:
+        crew.destination = 'Active fire'
+        crew.target = (17,16)
+        crew.status = 'Moving'
+    s.crews[0].position = (16,16)
+    s.crews[0].status = 'Watering'
+    s.auto_dispatch = s.running = True
+    s.advance()
+    assert not np.any(s.sim.grid == CellState.BURNING)
+    assert not s.running and not s.fleet_busy()
+    assert all(c.target is None and not c.path and not c.destination for c in s.crews)
+    assert all(c.status == 'Standing by' for c in s.crews)

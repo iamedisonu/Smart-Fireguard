@@ -93,7 +93,7 @@ class TryPreset:
 ONBOARDING_TIPS: tuple[OnboardingTip, ...] = (
     OnboardingTip(
         id="welcome",
-        title="Welcome to FireGuard AI",
+        title="Welcome to Smart Fireguard",
         body=(
             "Teachable wildfire demo. Orange cells are burning; fire spreads "
             "to neighboring fuel each step. Prefer scenario ca_windy_ridge "

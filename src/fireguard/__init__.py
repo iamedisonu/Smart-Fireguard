@@ -1,3 +1,3 @@
-"""FireGuard AI — wildfire CA simulator + GA resource placement (stubs in Stage 2)."""
+"""Smart Fireguard — wildfire simulation, routing, and response planning."""
 
 __version__ = "0.1.0"

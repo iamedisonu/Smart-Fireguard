@@ -13,10 +13,10 @@ APP = Path(__file__).resolve().parents[1] / 'src/fireguard/ui/streamlit_app.py'
 def test_single_dashboard_has_controls_without_workspace_navigation():
     app = AppTest.from_file(str(APP), default_timeout=60).run()
     assert not app.exception
-    assert [t.value for t in app.title] == ['FireGuard AI']
+    assert [t.value for t in app.title] == ['Smart Fireguard']
     assert not any(r.label == 'Workspace' for r in app.radio)
     assert any(b.label == 'Play' for b in app.button)
-    assert any(b.label == 'Data' for b in app.button)
+    assert not any(b.label == 'Data' for b in app.button)
     assert any(c.label == 'Strategy' for c in app.segmented_control)
 
 

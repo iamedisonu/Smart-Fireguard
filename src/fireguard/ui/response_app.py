@@ -16,16 +16,18 @@ from fireguard.response.map_view import incident_svg
 from fireguard.response.planning import Forecast, ResponseSession, STRATEGIES, forecast, rank_assets
 
 from fireguard.data.firecube_weather import compass
-from fireguard.response.roads import route_length, distance_label, route_edges, route_cost
+from fireguard.response.roads import route_length, route_edges, route_cost
 from fireguard.ui.incident_map import incident_map
 
 SAMPLES = 3
 FORECAST_HORIZON = 10
+WIND_DIRECTIONS = {'East →':0.0, 'Southeast ↘':45.0, 'South ↓':90.0, 'Southwest ↙':135.0,
+                   'West ←':180.0, 'Northwest ↖':225.0, 'North ↑':270.0, 'Northeast ↗':315.0}
 
 
 def _session() -> ResponseSession:
     if not isinstance(st.session_state.get('response_session'),ResponseSession):
-        st.session_state['response_session'] = ResponseSession(fleet_size=3)
+        st.session_state['response_session'] = ResponseSession(fleet_size=3,budget=0)
     return st.session_state['response_session']
 
 
@@ -41,6 +43,19 @@ def _apply_strategy() -> None:
         return
     _session().running = False
     st.session_state['response_pending_strategy'] = STRATEGIES[label]
+
+
+def _apply_conditions() -> None:
+    session = _session()
+    strategy = session.strategy
+    session.scenario['p_h'] = float(st.session_state['response_spread'])/100
+    session.reset(wind_direction=WIND_DIRECTIONS[st.session_state['response_wind_direction']],
+                  wind_speed=float(st.session_state['response_wind_mph'])/2.2369362920544,
+                  moisture=float(st.session_state['response_moisture'])/100)
+    session.apply_strategy(strategy,0)
+    session.weather_day = None
+    session.scenario_name = 'Custom conditions'
+    _sync_strategy_controls()
 
 
 def _select_asset(asset_id: str) -> None:
@@ -91,12 +106,12 @@ def _data_dialog() -> None:
                               'vehicle_feet_per_model_step':session.vehicle_feet_per_step,
                               'road_speed_factors':{r.name:r.speed_factor for r in session.mapped_roads()}},
                    'assets':[{**asdict(a),'id':str(ord(a.id)-64),'name':a.label} for a in session.assets],
-                   'crew':{'start':session.staging,'position':session.crew_position,'destination':session.crew_destination,'target':session.crew_target,'status':session.crew_status,
+                   'crew':{'distance_miles':sum(c.distance_ft for c in session.crews)/5280,'start':session.staging,'position':session.crew_position,'destination':session.crew_destination,'target':session.crew_target,'status':session.crew_status,
                            'watered_cells':sorted(session.watered_cells),'extinguished':session.extinguished,
                            'water':session.water,'tank_capacity':session.tank_capacity,'ai_dispatch':session.auto_dispatch,
                            'mission':session.mission_reason,'protected_assets':sorted(session.protected_assets),
                            'fleet':[{'id':c.id,'station':c.station,'position':c.position,'status':c.status,
-                                     'destination':c.destination,'water':c.water} for c in session.crews]},
+                                     'destination':c.destination,'water':c.water,'distance_miles':c.distance_ft/5280} for c in session.crews]},
                    'weather_day':session.weather_day,
                    'roads':[{'name':r.name,'points':r.points} for r in session.mapped_roads()], 'forecast_horizon':prediction.horizon,
                    'forecast_samples':prediction.samples, 'road_closures':sorted(session.closures),
@@ -131,14 +146,23 @@ def render_dashboard() -> None:
     show,threshold = True,2/SAMPLES
     session.vehicle_feet_per_step = 480
     session.route_threshold = threshold
-    brand,data = st.columns([6.9,1.0],vertical_alignment='center')
+    brand,direction,speed,moisture,spread = st.columns([2.4,1.8,1.4,1.4,1.4],vertical_alignment='center')
     with brand:
-        st.title('FireGuard AI')
+        st.title('Smart Fireguard')
         st.caption('Simulation · synthetic map and values')
-    with data:
-        if st.button('Data',icon=':material/table_chart:',width='stretch',disabled=pending is not None):
-            session.running = False
-            _data_dialog()
+    st.session_state.setdefault('response_wind_direction',min(WIND_DIRECTIONS,key=lambda k:abs((WIND_DIRECTIONS[k]-session.sim.params.wind_direction_deg+180)%360-180)))
+    st.session_state.setdefault('response_wind_mph',round(session.wind_mph,1))
+    st.session_state.setdefault('response_moisture',round(session.scenario['moisture']*100))
+    st.session_state.setdefault('response_spread',round(session.scenario['p_h']*100))
+    controls_disabled = pending is not None or session.running
+    with direction:
+        st.selectbox('Wind toward',list(WIND_DIRECTIONS),key='response_wind_direction',on_change=_apply_conditions,disabled=controls_disabled)
+    with speed:
+        st.number_input('Wind (mph)',0.0,80.0,step=1.0,key='response_wind_mph',on_change=_apply_conditions,disabled=controls_disabled)
+    with moisture:
+        st.number_input('Fuel moisture (%)',0,100,step=5,key='response_moisture',on_change=_apply_conditions,disabled=controls_disabled)
+    with spread:
+        st.number_input('Base spread (%)',1,100,step=5,key='response_spread',on_change=_apply_conditions,disabled=controls_disabled)
     transport,strategy,map_mode = st.columns([2.0,3.2,2.9],vertical_alignment='bottom')
     active_fire = bool(np.any(session.sim.grid == CellState.BURNING))
     with transport:
@@ -158,7 +182,7 @@ def render_dashboard() -> None:
         st.segmented_control('Strategy',list(STRATEGIES),format_func=lambda s:names[s],
                              default=None if 'response_strategy' in st.session_state else 'Random firebreaks',
                              key='response_strategy',required=True,on_change=_apply_strategy,width='stretch',disabled=pending is not None,
-                             help='Both modes attack active fire near priority assets. Random takes unoptimized random road routes. Optimize uses A* shortest road routes and GA firebreaks.')
+                             help='Both modes attack active fire near priority assets. Random takes unoptimized random road routes. Optimize uses A* shortest road routes.')
     with map_mode:
         st.segmented_control(
             'Map click', ['Inspect', 'Fire start', 'Crew start'],
@@ -166,10 +190,13 @@ def render_dashboard() -> None:
             disabled=pending is not None or session.running,
             help='Inspect assets, or click anywhere on the map to place the fire start or move where the trucks start.',
         )
+        if st.session_state.get('response_map_mode') == 'Crew start':
+            st.segmented_control('Place truck', [1,2,3], default=None if 'response_place_truck' in st.session_state else 1, key='response_place_truck',
+                                 format_func=lambda n:f'Truck {n}',required=True,width='stretch')
     horizon = FORECAST_HORIZON
     if pending is not None:
-        with st.spinner('Calculating firebreak layout…'):
-            session.apply_strategy(pending,session.budget)
+        with st.spinner('Updating routes…'):
+            session.apply_strategy(pending,0)
         st.session_state.pop('response_pending_strategy',None)
         st.session_state['response_completed_strategy'] = next(k for k,v in STRATEGIES.items() if v==session.strategy)
         st.rerun()
@@ -207,29 +234,12 @@ def _draw_dashboard(session:ResponseSession,horizon:int,show:bool,threshold:floa
     map_col,assets = st.columns([5.2,1.1],gap='small')
     with map_col:
         state = 'Fire out' if not np.any(session.sim.grid == CellState.BURNING) else 'Playing' if session.running else 'Paused'
-        status_col,why_col = st.columns([3.3,.9],vertical_alignment='center')
-        with why_col:
-            _why_panel(session)
-        top_threat = next((r for r in ranked if r.status == 'Threatened' and r.score > 0), None)
+        status_col = st.container()
+        top_threat = next((r for r in ranked if r.status in ('Threatened','Burning') and r.score > 0), None)
         wind_direction = compass(session.sim.params.wind_direction_deg) if session.sim.params.wind_speed else 'calm'
         priority_note = (f' · Priority #1: {top_threat.asset.label} ({round(top_threat.probability*prediction.samples)}/{prediction.samples} runs)'
                          if top_threat else '')
         status_col.caption(f'{state} · step {session.motion_tick} · Wind {session.wind_mph:.1f} mph {wind_direction}{priority_note}')
-        if session.strategy == 'ga':
-            why_key = (session.strategy, tuple(map(tuple, session.barriers)), session.budget,
-                       json.dumps({k: session.scenario[k] for k in ('wind_speed', 'wind_direction_deg', 'moisture', 'p_h', 'ignition_cells')}),
-                       tuple(a.cell for a in session.assets))
-            cached_why = st.session_state.get('response_why')
-            if not cached_why or cached_why[0] != why_key:
-                cached_why = (why_key, session.explain_layout())
-                st.session_state['response_why'] = cached_why
-            scores = cached_why[1]['scores']
-            if len(scores) >= 2:
-                r_sc, g_sc = scores[0], scores[1]
-                status_col.caption(
-                    f"GA vs Random: {g_sc['Buildings burned (%)']:.0f}% vs {r_sc['Buildings burned (%)']:.0f}% buildings burned · "
-                    f"fitness {g_sc['Fitness (lower is better)']:.2f} vs {r_sc['Fitness (lower is better)']:.2f}"
-                )
         if session.weather_day:
             temperature_f = session.weather_day['temperature_c']*9/5+32
             status_col.caption(f"FireCube {session.weather_day['date']} · {temperature_f:.0f} °F")
@@ -245,6 +255,19 @@ def _draw_dashboard(session:ResponseSession,horizon:int,show:bool,threshold:floa
     with assets:
         with st.container(border=True,gap='xsmall'):
             st.markdown('**Dispatch**')
+            damage = session.damage_summary()
+            st.markdown(f'**Total asset value: ${damage["total_value"]:,}**')
+            st.caption(f'Destroyed value: ${damage["destroyed_value"]:,}')
+            st.caption(f'Repairs (estimate): ${damage["partial_damage_estimate"]:,}')
+            st.markdown(f'**:red[Total loss (estimate): ${damage["estimated_total_loss"]:,}]**')
+            st.caption('Demo estimates',help='Total asset value adds up all assets on the map. Total loss adds destroyed value and repair costs. Repair costs increase with fire damage in the simulation. These are demo estimates, not real repair quotes.')
+            total_miles = sum(c.distance_ft for c in session.crews)/5280
+            st.markdown(f'**{total_miles:.3f} mi traveled**')
+            for crew in session.crews:
+                remaining_miles = route_length(crew.path or [])*session.feet_per_cell/5280
+                remaining_text = (f' · {remaining_miles:.3f} mi left' if crew.path else ' · no route') if session.auto_dispatch and state != 'Fire out' else ''
+                st.caption(f'{crew.id} · {crew.distance_ft/5280:.3f} mi traveled{remaining_text}')
+
             spread = ('out' if not np.any(session.sim.grid==CellState.BURNING) else
                       '—' if session.fire_advance_ft is None else f'{session.fire_advance_ft:,.0f} ft/step')
             st.caption(f'Wind {session.wind_mph:.1f} mph {wind_direction} · Fire {spread}')
@@ -264,17 +287,17 @@ def _draw_dashboard(session:ResponseSession,horizon:int,show:bool,threshold:floa
                     assignments.append(f'{index}→{short}')
                 st.caption(f'{mode_tag} · ' + ' · '.join(assignments), help=jobs)
             elif not session.auto_dispatch:
-                st.caption(f'Selected · {target_name}')
+                st.caption(f'Selected · {target_name} · ${asset.value:,}')
             if route or (session.auto_dispatch and session.crew_status == 'Blocked'):
                 with st.container(horizontal=True,gap='xsmall'):
                     if route:
-                        st.badge(distance_label(route_length(route)*session.feet_per_cell),icon=':material/route:',color='red')
+                        st.badge(f'{route_length(route)*session.feet_per_cell/5280:.3f} mi remaining',icon=':material/route:',color='red')
                     elif session.auto_dispatch and session.crew_status == 'Blocked':
                         st.badge('No model route',icon=':material/block:',color='orange')
             for crew in session.crews:
                 remaining = ''
                 if crew.path and len(crew.path) > 1:
-                    remaining = distance_label(route_length(crew.path) * session.feet_per_cell)
+                    remaining = f'{route_length(crew.path)*session.feet_per_cell/5280:.3f} mi'
                 line = f'{crew.id} · {crew.status}'
                 if remaining and crew.status in ('Moving', 'Rerouted'):
                     line += f' · {remaining} left'
@@ -283,21 +306,6 @@ def _draw_dashboard(session:ResponseSession,horizon:int,show:bool,threshold:floa
                 st.caption(line)
             if session.extinguished:
                 st.caption(f'Fleet extinguished: {session.extinguished} fire cells')
-
-
-def _why_panel(session: ResponseSession) -> None:
-    """The reasoning behind each crew decision, for a live demo."""
-    with st.popover('Why?', icon=':material/psychology:', help='The reasoning behind each crew decision'):
-        if session.auto_dispatch and session.strategy == 'random':
-            st.caption('Random attacks active fire threatening priority assets, following a randomly chosen connected road route without minimizing distance.')
-        elif session.auto_dispatch:
-            st.caption('Optimize attacks active fire near priority assets and uses A* '
-                       'to find the shortest connected open-road route. Priority considers '
-                       'modeled exposure, people, critical services and asset value.')
-        else:
-            st.caption('No crew missions yet.')
-        for entry in reversed(session.decisions):
-            st.markdown(f'- {entry}')
 
 
 def _map_event() -> None:
@@ -320,13 +328,16 @@ def _map_event() -> None:
             elif event['kind']=='Fire start' and mode=='Fire start':
                 session.place_fire(tuple(cell))
             elif event['kind']=='Crew start' and mode=='Crew start':
-                session.place_staging(tuple(cell))
+                truck = int(st.session_state.get('response_place_truck') or 1)
+                session.place_crew_start(truck-1,tuple(cell))
+                if truck < 3:
+                    st.session_state['response_place_truck'] = truck+1
             else:
                 return
         except ValueError as error:
             st.toast(str(error),icon=':material/block:')
             return
-        if event['kind']!='move':
+        if event['kind']!='move' and (event['kind']!='Crew start' or truck == 3):
             st.session_state['response_map_mode'] = 'Inspect'
         st.toast('Map updated · simulation reset',icon=':material/check:')
 

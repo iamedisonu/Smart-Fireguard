@@ -76,12 +76,12 @@ def run_streamlit(*, scenario_id: str | None = None, show_onboarding: bool = Tru
 
 
 def main(argv=None):
-    """Launch the single FireGuard dashboard."""
+    """Launch the single Smart Fireguard dashboard."""
     import sys
 
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv:
-        raise SystemExit('The separate desktop interface is retired. Run python -m fireguard.ui to open FireGuard.')
+        raise SystemExit('The separate desktop interface is retired. Run python -m fireguard.ui to open Smart Fireguard.')
     # Direct ``streamlit run`` is preferred; this path still works for
     # ``python -m fireguard.ui``.
     return run_streamlit()

@@ -1,4 +1,4 @@
-# FireGuard AI — Live Demo Script + Backup Video Guide
+# Smart Fireguard — Live Demo Script + Backup Video Guide
 
 **Student:** Edison
 **Length target:** ~60–90 seconds inside a 5–7 min talk
@@ -125,7 +125,7 @@ Only if QuickTime fails: prop phone, record screen + light narration, AirDrop th
 
 ### Video content checklist
 
-- [ ] Title spoken or a text slide at start: “FireGuard AI demo — backup”
+- [ ] Title spoken or a text slide at start: “Smart Fireguard demo — backup”
 - [ ] Scenario name visible (Wind toward homes or Dense dry fuel)\
 - [ ] Random → Optimize in that order
 - [ ] Multi-seed result spoken (32 of 40 runs better)

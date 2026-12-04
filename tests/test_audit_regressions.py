@@ -26,7 +26,7 @@ def test_lab_ga_receives_home_priorities(monkeypatch, entrypoint):
     assert captured == [session.priority_cells]
 
 
-@pytest.mark.parametrize('state,label', [(CellState.BURNED, 'Burned'), (CellState.BURNING, 'Burning')])
+@pytest.mark.parametrize('state,label', [(CellState.BURNED, 'Destroyed'), (CellState.BURNING, 'Burning')])
 def test_map_shows_burning_and_lost_home_status(state, label):
     import xml.etree.ElementTree as ET
     from fireguard.response.planning import ResponseSession, forecast

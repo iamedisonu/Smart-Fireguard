@@ -9,7 +9,7 @@ import sys
 
 
 def main() -> int:
-    parser=argparse.ArgumentParser(description='Run the local FireGuard simulation')
+    parser=argparse.ArgumentParser(description='Run the local Smart Fireguard simulation')
     parser.add_argument('--port',type=int,default=8765)
     parser.add_argument('--headless',action='store_true')
     args=parser.parse_args()

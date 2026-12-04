@@ -11,6 +11,33 @@ from fireguard.response.roads import Point, route_length, distance_label
 from fireguard.response.planning import Forecast, ResponseSession, rank_assets
 
 
+def _asset_symbol(kind: str, damage: str) -> str:
+    """Building silhouettes reflect actual fire history, independent of selection."""
+    if damage == 'Destroyed':
+        return ('<g data-building-ruins="true">'
+                '<ellipse cy="9" rx="17" ry="5" fill="#080b10"/>'
+                '<path d="M-14 9L-10 2L-5 6L-2-1L3 5L8 1L14 9Z" fill="#454b55" stroke="#a0a7b2" stroke-width="1.4"/>'
+                '<path d="M-10 8V-3L-6 0V5M4 7V-4L9 0V6M-14 11H14" fill="none" stroke="#858d9a" stroke-width="2"/>'
+                '<path d="M-5 7L-1 4M3 9L7 6" stroke="#181c24" stroke-width="2"/>'
+                '</g>')
+    shape = ('<path d="M-10-1L0-10L10-1V9H-10Z"' if 'homes' in kind else
+             '<rect x="-10" y="-10" width="20" height="20" rx="3"')
+    fill = '#30221d' if damage in ('Burning','Damaged') else '#1c212b'
+    stroke = '#ff784b' if damage == 'Burning' else '#fbbf24' if damage == 'Damaged' else '#cbd5e1'
+    body = f'{shape} data-standing-building="true" fill="{fill}" stroke="{stroke}" stroke-width="1.7"/>'
+    if damage in ('Burning','Damaged'):
+        body += ('<path data-building-scarring="true" d="M-6-4L-3 0L-5 3L-1 8M6-1L3 2L5 5" '
+                 'fill="none" stroke="#0b0e14" stroke-width="2.4"/>')
+    if damage == 'Burning':
+        body += ('<g data-building-flames="true" pointer-events="none">'
+                 '<circle cx="3" cy="-22" r="5" fill="#858b95" opacity=".5"/>'
+                 '<circle cx="10" cy="-28" r="4" fill="#858b95" opacity=".3"/>'
+                 '<path d="M5 1C-2-3 6-9 5-17C13-12 10-9 14-12C19-4 15 2 10 3Z" fill="#ff5a36"/>'
+                 '<path d="M8 0C5-3 10-6 10-10C15-4 14 0 11 1Z" fill="#ffd166"/>'
+                 '</g>')
+    return body
+
+
 def incident_svg(session: ResponseSession, prediction: Forecast, *, selected: str,
                  route: list[Point] | None, show_forecast: bool = True,
                  threshold: float = 0.5, editing: bool = False) -> str:
@@ -99,25 +126,28 @@ def incident_svg(session: ResponseSession, prediction: Forecast, *, selected: st
     for asset in session.assets:
         x,y = point(asset.cell)
         state = grid[asset.cell[1],asset.cell[0]]
-        status = 'Burning' if state == CellState.BURNING else 'Burned' if state == CellState.BURNED else ''
+        damage = session.asset_damage(asset)
+        repairs = session.asset_repair_estimate(asset)
+        estimated_loss = asset.value if damage == 'Destroyed' else repairs
+        status = damage if damage != 'Unburned' else ''
         active = asset.id == selected
-        color = '#ff5a36' if status == 'Burning' else '#64748b' if status else '#e04f4f' if active else '#cbd5e1'
+        color = '#ff5a36' if status == 'Burning' else '#fbbf24' if status == 'Damaged' else '#fca5a5' if status == 'Destroyed' else '#cbd5e1'
         if active:
-            parts.append(f'<circle cx="{x}" cy="{y}" r="20" fill="#9e1b1b" fill-opacity=".35" stroke="#e04f4f" stroke-width="2"/>')
-        parts.append(f'<g data-asset="{asset.id}" data-x="{asset.cell[0]}" data-y="{asset.cell[1]}" role="button" tabindex="0" aria-label="{escape(asset.label)}" style="cursor:{"grab" if editing else "pointer"};touch-action:none"><title>#{ranks[asset.id]} · {escape(asset.label)}{" · drag to relocate" if editing else ""}</title>')
-        shape = (f'<path d="M{x-10} {y-1}L{x} {y-10}L{x+10} {y-1}V{y+9}H{x-10}Z"' if 'homes' in asset.kind else
-                 f'<rect x="{x-10}" y="{y-10}" width="20" height="20" rx="3"')
-        fill = '#9e1b1b' if active else color if status else '#1c212b'
-        text_fill = '#ffffff' if active or status else '#f1f5f9'
-        parts.append(f'{shape} fill="{fill}" stroke="{color}" stroke-width="1.5"/><text x="{x}" y="{y+4}" text-anchor="middle" fill="{text_fill}" font-size="11" font-weight="700">{ord(asset.id)-64}</text>')
+            parts.append(f'<circle cx="{x}" cy="{y}" r="20" fill="none" stroke="#f8fafc" stroke-opacity=".8" stroke-width="1.5"/>')
+        parts.append(f'<g data-asset="{asset.id}" data-value="{asset.value}" data-damage="{damage}" data-estimated-repairs="{repairs}" data-estimated-loss="{estimated_loss}" data-x="{asset.cell[0]}" data-y="{asset.cell[1]}" role="button" tabindex="0" aria-label="{escape(asset.label)}" style="cursor:{"grab" if editing else "pointer"};touch-action:none"><title>#{ranks[asset.id]} · {escape(asset.label)} · {escape(asset.kind)} · ${asset.value:,} · {damage} · Estimated repairs ${repairs:,} · Estimated loss ${estimated_loss:,}{" · drag to relocate" if editing else ""}</title>')
+        parts.append(f'<g transform="translate({x} {y})">{_asset_symbol(asset.kind,damage)}</g>')
+        label_y = y-11 if damage == 'Destroyed' else y+4
+        parts.append(f'<text x="{x}" y="{label_y}" text-anchor="middle" fill="#ffffff" stroke="#14181f" stroke-width="2" paint-order="stroke" font-size="11" font-weight="700">{ord(asset.id)-64}</text>')
+        parts.append(f'<text x="{x}" y="{y+24}" text-anchor="middle" fill="#e2e8f0" stroke="#14181f" stroke-width="3" paint-order="stroke" font-size="11">${asset.value/1_000_000:.1f}M</text>')
         if status:
-            parts.append(f'<text x="{x}" y="{y+24}" text-anchor="middle" fill="{color}" font-size="10">{status}</text>')
+            status_text = f'Damaged · ~${repairs/1_000_000:.1f}M' if damage == 'Damaged' else status
+            parts.append(f'<text x="{x}" y="{y+37}" text-anchor="middle" fill="{color}" font-size="10">{status_text}</text>')
         parts.append('</g>')
     for idx, station in enumerate(dict.fromkeys(c.station for c in session.crews)):
         x, y = point(station)
         parts.append(f'<circle cx="{x}" cy="{y}" r="7" fill="#9e1b1b" stroke="#ffffff" stroke-width="2"/>')
         if idx == 0:
-            parts.append(f'<text x="{x-14}" y="{y+26}" text-anchor="end" fill="#cbd5e1" font-size="11">Crew start</text>')
+            parts.append(f'<text x="{x-14}" y="{y-24}" text-anchor="end" fill="#cbd5e1" font-size="11">Crew start</text>')
     for index,crew in enumerate(session.crews):
         cx,cy = point(crew.position)
         color = '#f8fafc'
@@ -149,19 +179,23 @@ def incident_svg(session: ResponseSession, prediction: Forecast, *, selected: st
                          f'fill="#e2e8f0" font-size="12">{len(together)} trucks</text></g>')
         parts.append('</g>')
     parts.append(f'<path d="M24 {h-37}v7h100v-7" fill="none" stroke="#94a3b8" stroke-width="2"/><text x="24" y="{h-12}" fill="#94a3b8" font-size="11">{distance_label(5*session.feet_per_cell)} · demo scale</text>')
-    parts.append(
-        '<rect x="16" y="12" width="606" height="28" rx="5" fill="#1c212b" fill-opacity=".92"/>'
-        '<circle cx="32" cy="26" r="4" fill="#ff5a36"/><text x="42" y="30" fill="#e2e8f0" font-size="12">Fire</text>'
-        '<circle cx="91" cy="26" r="4" fill="#f59e0b"/><text x="101" y="30" fill="#e2e8f0" font-size="12">Forecast spread</text>'
-        '<rect x="206" y="21" width="10" height="10" fill="url(#fb-hatch)" stroke="#2dd4bf" stroke-width="1"/><text x="221" y="30" fill="#e2e8f0" font-size="12">Firebreak</text>'
-        '<path d="M292 26h17" stroke="#e04f4f" stroke-width="4"/><text x="315" y="30" fill="#e2e8f0" font-size="12">Route</text>'
-        '<path d="M372 26h14" stroke="#94a3b8" stroke-width="4"/><text x="392" y="30" fill="#e2e8f0" font-size="12">Crew</text>'
-        '<rect x="440" y="22" width="10" height="10" fill="#38bdf8" fill-opacity=".7"/>'
-        '<text x="454" y="30" fill="#e2e8f0" font-size="12">Watered ground</text>'
-        '<circle cx="574" cy="26" r="6" fill="#1c212b" stroke="#94a3b8"/>'
-        '<path d="M574 30v-4m0 0l-3-3m3 3l3-3" stroke="#94a3b8" fill="none"/>'
-        '<text x="586" y="30" fill="#e2e8f0" font-size="12">Split</text>'
-    )
+    legend = [
+        ('Fire','<circle cx="5" cy="0" r="4" fill="#ff5a36"/>',60),
+        ('Forecast spread','<circle cx="5" cy="0" r="4" fill="#f59e0b"/>',140),
+    ]
+    if session.barriers:
+        legend.append(('Firebreak','<rect y="-5" width="10" height="10" fill="url(#fb-hatch)" stroke="#2dd4bf"/>',86))
+    legend.extend([
+        ('Route','<path d="M0 0h12" stroke="#e04f4f" stroke-width="4"/>',76),
+        ('Crew','<path d="M0 0h12" stroke="#94a3b8" stroke-width="4"/>',70),
+        ('Watered ground','<rect y="-5" width="10" height="10" fill="#38bdf8" fill-opacity=".7"/>',130),
+        ('Split','<circle cx="5" cy="0" r="6" fill="#1c212b" stroke="#94a3b8"/><path d="M5 4V0m0 0L2-3m3 3l3-3" stroke="#94a3b8" fill="none"/>',60),
+    ])
+    parts.append(f'<rect x="16" y="12" width="{sum(item[2] for item in legend)+16}" height="28" rx="5" fill="#1c212b" fill-opacity=".92"/>')
+    x = 28
+    for label,icon,width in legend:
+        parts.append(f'<g transform="translate({x} 26)">{icon}<text x="18" y="4" fill="#e2e8f0" font-size="12">{label}</text></g>')
+        x += width
     angle = math.radians(session.sim.params.wind_direction_deg)
     cx,cy = w-94,54
     if session.sim.params.wind_speed:

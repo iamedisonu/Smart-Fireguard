@@ -298,7 +298,7 @@ def wind_arrow_svg(direction_deg: float, speed: float, size: int = 40) -> str:
 
 def render_app() -> None:
     st.set_page_config(
-        page_title="FireGuard AI",
+        page_title="Smart Fireguard",
         layout="wide",
         initial_sidebar_state="expanded",
     )

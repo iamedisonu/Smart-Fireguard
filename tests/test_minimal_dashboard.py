@@ -19,7 +19,8 @@ def test_default_view_is_map_and_assets_without_guide_or_confidence_claims():
     assert 'Estimated value' not in text
     assert not app.info and not app.warning
     assert not any(b.key == 'asset_A' for b in app.button)
-    assert any(b.label == 'Settings' for b in app.button) or app.get('popover')
+    assert not any(b.label in ('Settings','Why?','Data') for b in app.button)
+    assert not app.get('popover')
 
 
 def test_playback_does_not_advance_on_every_interaction():

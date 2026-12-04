@@ -105,7 +105,8 @@ def test_settings_are_removed_and_defaults_are_consistent():
     app = AppTest.from_file(str(APP), default_timeout=60).run()
     assert not app.exception
     assert not app.get('popover') or all(p.proto.popover.label != 'Settings' for p in app.get('popover'))
-    assert not app.slider and not app.select_slider and not app.multiselect and not app.number_input
+    assert not app.slider and not app.select_slider and not app.multiselect
+    assert {w.label for w in app.number_input} == {'Wind (mph)','Fuel moisture (%)','Base spread (%)'}
     session = app.session_state['response_session']
     assert session.fleet_size == 3
     assert session.vehicle_feet_per_step == 480

@@ -1,34 +1,39 @@
-# FireGuard AI
+# Smart Fireguard
 
-AI-Based Wildfire Spread Prediction and Intelligent Containment Using Genetic Algorithms.
+An educational wildfire simulation that compares how three firefighter vehicles reach active fires and protect homes and infrastructure.
 
 ## How it works
 
-Fire spreads cell by cell on a 2D map, shaped by things like fuel and wind. A genetic algorithm tries different firebreak layouts and keeps the ones that leave less burned area. In the Streamlit app you can run the same scenario with random barriers (Random) or the GA’s plan (Optimize) and compare them in the Why? panel.
+- **Fire spread:** Cellular Automata update a grid using wind, fuel moisture, and a base spread chance. Several simulated continuations show where fire may spread next.
+- **Asset protection:** Both modes consider fire exposure, urgency, people, critical services, and asset value when choosing where to help.
+- **Random:** Vehicles follow randomly chosen connected road paths toward active fire, without a shortest-path algorithm.
+- **Optimize:** Vehicles use A* to find the shortest available road route to their selected target. A shorter trip does not guarantee the lowest damage across an entire changing fire.
 
-The browser interface uses Streamlit; Pygame is optional legacy code. A separate scikit-learn baseline uses a provenance-checked subset of the official FireCube dataset to estimate regional wildfire hazard. Its historical evaluation is separate from the editable synthetic street simulation; see [dataset scope](docs/firecube-provenance.md).
+Play runs dispatch, driving, and firefighting automatically. You can change the wind and fire conditions, place the ignition point, and place each truck's starting location separately. Distances use feet and miles.
 
-The limited-sample FireCube baseline currently falls below its reference performance and is excluded from response guidance.
+Buildings show flames while burning, charred walls after rescue, and rubble after destruction. The dashboard shows total asset value, destroyed value, estimated repairs, and estimated total loss. Damage stays recorded after a fire is extinguished.
 
+## What we use and why
 
-Up to three fire trucks respond from their stations along East access, each with its
-own onboard water tank. Both modes respond to active fire near priority assets,
-using exposure, people, critical services and asset value to choose where help is needed.
-Random takes a randomly selected connected road route without minimizing distance.
-Optimize uses A* for the shortest route on the same road network, plus GA firebreaks.
-Buildings have stable numbered labels. Why? explains each assignment.
-Historical FireCube evaluation is available through Data. `python -m fireguard.experiments.dispatch` measures AI dispatch against no
-crew and writes `reports/dispatch_summary.csv`.
-`python -m fireguard.experiments.strategy --seeds 10` compares Random and Optimize
-over many fire seeds (about an hour) and writes `reports/strategy_summary.csv`.
-Saved multi-seed results predate the current routing comparison. Rerun the
-experiment before quoting current strategy performance.
+| Tool | Purpose |
+|---|---|
+| Python | Simulation, routing, and response logic in one codebase. |
+| NumPy | Efficient grid updates and numerical calculations. |
+| Pandas | Preparing and analyzing environmental data. |
+| Streamlit | A single-page browser interface with interactive controls. Pygame is optional legacy code. |
+| Scikit-learn | A separate Random Forest experiment using historical FireCube observations. |
 
-Play starts the automatic fleet response: trucks choose jobs, fight fire, protect
-threatened buildings, and use their onboard water. Pause stops the whole response. The crew start moves the whole fleet; destinations are
-chosen automatically.
+A Genetic Algorithm remains available in the offline firebreak experiments. Firebreaks are turned off in the dashboard so the two modes compare vehicle routing.
+
+## Data and estimates
+
+The optional ML pipeline uses a provenance-checked subset of **FireCube 1.0**, a historical dataset from Greece. Its limited baseline performed below the reference and is **not used for dispatch guidance**. See [dataset details](docs/firecube-provenance.md).
+
+The street map, asset values, and vehicle behavior are synthetic. Repair estimates use the fraction of the modeled burn cycle reached before suppression, rounded to $1,000. Total estimated loss adds destroyed value and repairs once. These are demo estimates, not real repair quotes; model updates are not real minutes.
 
 ## Run locally
+
+Python 3.10 or newer:
 
 ```bash
 python3 -m venv .venv
@@ -37,32 +42,17 @@ python -m pip install -r requirements.txt
 python run.py
 ```
 
-Open http://127.0.0.1:8765. Python 3.10 or newer is required. The app uses one
-browser dashboard; Pygame is not required. To run the optional FireCube pipeline,
-install `requirements-firecube.txt` as well; see [provenance](docs/firecube-provenance.md).
+Open http://127.0.0.1:8765. The optional FireCube pipeline also needs `requirements-firecube.txt`.
 
-Random and Optimize share the full road network and the same response objective.
-Their routing differs through random road exploration versus A* shortest distance.
-The dashboard uses three trucks at 400 modeled feet per update.
-Shortcuts follow connected road geometry and current closures. Distances use
-feet/miles at the selected demo scale; steps are not real minutes or mph.
-
-## Verification
+## Check the project
 
 ```bash
 python -m pytest -q
 python -m compileall -q src run.py
-# Browser checks require the free Playwright package and Chromium:
-python tests/browser_response.py
-python tests/browser_auto_response.py
-python tests/browser_water_sync.py
-python tests/browser_priority.py
-python tests/browser_motion.py
-python tests/browser_firecube.py
+# Browser checks need Playwright and Chromium, with the app running:
+python tests/browser_fire_controls.py
+python tests/browser_containment.py
+python tests/browser_asset_damage.py
 ```
 
-The browser scripts use `FIREGUARD_URL` when set, otherwise port 8765.
-The FireCube result view requires the locally generated `reports/firecube/`
-artifacts. A source-only clone reports missing results instead of fabricating them.
-
-See [final report](docs/stage8-report.md) for measured results and limitations.
+Browser checks accept `FIREGUARD_URL` to use another local address. Older browser scripts target the retired Data dialog. Generated datasets, reports, and local environment files stay out of Git.

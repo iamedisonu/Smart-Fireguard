@@ -173,7 +173,7 @@ ROAD_NAMES = tuple(dict.fromkeys(r.name for r in demo_roads()))
 
 
 @lru_cache(maxsize=32)
-def with_access_roads(destinations: tuple[Cell, ...], staging: Point | None = None) -> tuple[Road, ...]:
+def with_access_roads(destinations: tuple[Point, ...], staging: Point | None = None) -> tuple[Road, ...]:
     roads = list(demo_roads())
     nodes = {p for r in roads if r.speed_factor >= 1 for p in r.points}
     for i,target in enumerate(destinations):
@@ -283,7 +283,7 @@ def _random_route_with_seed(
     rng = random.Random(seed)
     start_dist = max(1.0, math.dist(start, goal))
 
-    def _random_dfs(*, bounded: bool) -> list[Point] | None:
+    def _random_dfs() -> list[Point] | None:
         parents: dict[Point, Point] = {}
         visited = {start}
         closest = {start: start_dist}
@@ -302,8 +302,8 @@ def _random_route_with_seed(
                     continue
                 access = edge.road.startswith(('Building access', 'Crew access'))
                 distance = math.dist(edge.end, goal)
-                if bounded and not access:
-                    if distance > closest[node] + 4.0:
+                if not access:
+                    if distance > closest[node] + 1.5:
                         continue
                     if start[0] > goal[0] + 1.0 and edge.end[0] < goal[0] - 2.0:
                         continue
@@ -318,7 +318,7 @@ def _random_route_with_seed(
                 stack.append(edge.end)
         return None
 
-    return _random_dfs(bounded=True) or _random_dfs(bounded=False)
+    return _random_dfs()
 
 
 def random_route_candidates(

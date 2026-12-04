@@ -1,4 +1,4 @@
-# FireGuard AI - Final Project Report
+# Smart Fireguard - Final Project Report
 
 **AI-Based Wildfire Spread Prediction and Intelligent Containment**  
 **Student:** Edison | **Updated:** December 3, 2026  
