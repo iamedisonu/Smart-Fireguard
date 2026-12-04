@@ -21,6 +21,7 @@ OUT = Path(__file__).resolve().parents[3] / 'reports/dispatch_summary.csv'
 def run(setup, auto: bool, trucks: int = 1, steps: int = 80) -> dict:
     s = ResponseSession(fleet_size=trucks)
     setup(s)
+    s.strategy = 'ga'  # priority (Optimize) dispatch; the default 'random' would pick jobs at random
     s.auto_dispatch = auto
     for _ in range(steps):
         s.advance()
