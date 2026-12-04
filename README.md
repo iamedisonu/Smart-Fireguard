@@ -12,15 +12,17 @@ The limited-sample FireCube baseline currently falls below its reference perform
 
 
 Up to three fire trucks respond from their stations along East access, each with its
-own onboard water tank (no hydrants). **Random** gives trucks random jobs and
-random firebreaks; **Optimize** uses priority dispatch and GA firebreaks: the
-closest truck attacks the fire while it is small, the others defend the reachable
-threatened building with the best value for the time, or attack the head of the
-fire, where it spreads fastest. A **Why?** panel explains every crew choice and
-every firebreak cell.
-Settings can load a real FireCube weather day (measured wind, humidity, rain,
-heat). `python -m fireguard.experiments.dispatch` measures AI dispatch against no
+own onboard water tank. Both modes respond to active fire near priority assets,
+using exposure, people, critical services and asset value to choose where help is needed.
+Random takes a randomly selected connected road route without minimizing distance.
+Optimize uses A* for the shortest route on the same road network, plus GA firebreaks.
+Buildings have stable numbered labels. Why? explains each assignment.
+Historical FireCube evaluation is available through Data. `python -m fireguard.experiments.dispatch` measures AI dispatch against no
 crew and writes `reports/dispatch_summary.csv`.
+`python -m fireguard.experiments.strategy --seeds 10` compares Random and Optimize
+over many fire seeds (about an hour) and writes `reports/strategy_summary.csv`.
+Saved multi-seed results predate the current routing comparison. Rerun the
+experiment before quoting current strategy performance.
 
 Play starts the automatic fleet response: trucks choose jobs, fight fire, protect
 threatened buildings, and use their onboard water. Pause stops the whole response. The crew start moves the whole fleet; destinations are
@@ -39,10 +41,9 @@ Open http://127.0.0.1:8765. Python 3.10 or newer is required. The app uses one
 browser dashboard; Pygame is not required. To run the optional FireCube pipeline,
 install `requirements-firecube.txt` as well; see [provenance](docs/firecube-provenance.md).
 
-Trucks drive the quickest-arrival road route found by A* (it returns the same
-routes as Dijkstra about twice as fast on this map). Settings only change the
-conditions: weather, fleet size, vehicle pace (default 1,200 modeled feet per
-step), closures, map scale and forecast display.
+Random and Optimize share the full road network and the same response objective.
+Their routing differs through random road exploration versus A* shortest distance.
+The dashboard uses three trucks at 400 modeled feet per update.
 Shortcuts follow connected road geometry and current closures. Distances use
 feet/miles at the selected demo scale; steps are not real minutes or mph.
 

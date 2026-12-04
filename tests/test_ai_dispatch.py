@@ -13,6 +13,7 @@ def _lost_value(auto: bool) -> float:
     # The dashboard's default fleet under Optimize (priority) dispatch.
     s = ResponseSession(fleet_size=3)
     s.strategy = 'ga'
+    s.route_algorithm = 'astar'
     s.auto_dispatch = auto
     for _ in range(60):
         s.advance()
@@ -90,6 +91,7 @@ def test_unburned_building_stays_dry():
 def test_mission_defends_value_and_stops_when_out_of_water():
     s = ResponseSession()
     s.strategy = 'ga'
+    s.route_algorithm = 'astar'
     pred = s.get_forecast(horizon=16, samples=6)
     target, name, reason = s.plan_mission(pred)
     assert (any(a.name == name for a in s.assets) and reason.startswith('Defending')) or name == 'Active fire'
@@ -115,6 +117,7 @@ def test_firebreak_plans_explain_themselves():
 def _run_fleet(n: int, steps: int = 80) -> tuple[int, float]:
     s = ResponseSession(fleet_size=n)
     s.strategy = 'ga'
+    s.route_algorithm = 'astar'
     s.start_response()
     for _ in range(steps):
         s.advance()
@@ -194,3 +197,76 @@ def test_burned_ground_is_passable_and_idle_hose_saves_water():
     s.sim.grid[:, :] = np.where(s.sim.grid == CellState.BURNING, CellState.BURNED, s.sim.grid)
     s.crew_status, before = 'Watering', s.water
     assert s.apply_watering() == 0 and s.water == before  # no flame near: no water spent
+
+
+def test_random_truck_three_targets_fire_when_no_building_is_threatened():
+    from fireguard.response.planning import Forecast
+    s = ResponseSession(fleet_size=3)
+    s.active = 2
+    pred = Forecast(np.zeros(s.sim.grid.shape),np.full(s.sim.grid.shape,np.nan),10,3)
+    mission = s.plan_mission(pred)
+    assert mission and mission[1] == 'Active fire'
+
+
+def test_random_truck_three_leaves_a_completed_defense():
+    from unittest.mock import patch
+    s = ResponseSession(fleet_size=3)
+    s.active = 2
+    asset = s.assets[0]
+    s.crew_position = asset.cell
+    s.crew_target = asset.cell
+    s.crew_destination = asset.name
+    s.crew_status = 'Watered'
+    s.protected_assets.add(asset.id)
+    s.sim.grid.fill(CellState.FUEL)
+    x,y=asset.cell
+    s.sim.grid[y,min(x+4,s.sim.width-1)] = CellState.BURNING
+    pred=s.get_forecast(horizon=1,samples=1)
+    with patch.object(s,'plan_mission',return_value=None) as planner:
+        s.auto_step(pred)
+    planner.assert_called_once()
+
+
+def test_random_uses_fire_priority_without_shortest_path_search(monkeypatch):
+    import fireguard.response.planning as planning
+    def forbidden(*args,**kwargs):
+        raise AssertionError('Random dispatch must not call shortest-path search')
+    s=ResponseSession(fleet_size=3)
+    pred=s.get_forecast(horizon=10,samples=3)
+    monkeypatch.setattr(planning,'search_roads',forbidden)
+    mission=s.plan_mission(pred)
+    assert mission and mission[1]=='Active fire'
+    assert 'Random road route' in mission[2]
+    assert s.route(mission[0],pred,approach_fire=True)
+
+
+def test_fleet_splits_fire_equally_and_avoids_going_behind():
+    s = ResponseSession(fleet_size=3)
+    s.start_response()
+    targets = [c.target for c in s.crews]
+    assert all(t is not None for t in targets)
+    assert len({(round(t[0], 1), round(t[1], 1)) for t in targets}) == 3
+    burning = [(int(x), int(y)) for y, x in np.argwhere(s.sim.grid == CellState.BURNING)]
+    fc_x = sum(x for x, _ in burning) / len(burning)
+    assert all(t[0] >= fc_x for t in targets)
+
+
+def test_only_optimize_falls_back_behind_fire_when_forced():
+    s = ResponseSession(fleet_size=3)
+    pred = s.get_forecast(horizon=10, samples=3)
+    # Force all front-side road nodes around the fire to be blocked by fire/hazards.
+    burning = [(int(x), int(y)) for y, x in np.argwhere(s.sim.grid == CellState.BURNING)]
+    fc_x = sum(x for x, _ in burning) / len(burning)
+    orig_route = s.route
+
+    def front_blocked_route(target, prediction, *, threshold=0.5, approach_fire=False):
+        if target[0] >= fc_x - 1.0:
+            return None
+        return orig_route(target, prediction, threshold=threshold, approach_fire=approach_fire)
+
+    s.route = front_blocked_route
+    assert s.fire_approach_target(pred) is None
+
+    s.route_algorithm = 'astar'
+    fallback = s.fire_approach_target(pred)
+    assert fallback is not None and fallback[0][0] < fc_x

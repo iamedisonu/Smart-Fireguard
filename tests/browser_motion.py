@@ -19,15 +19,12 @@ async def main():
         await page.goto(URL)
         await expect(page.get_by_role('button',name='Play',exact=True)).to_be_visible(timeout=60000)
         await idle(page)
-        await page.get_by_role('button',name='Settings',exact=True).click()
-        await page.get_by_role('group',name='Vehicle pace (ft / model step)',exact=True).get_by_role('slider').focus()
-        await page.keyboard.press('End')
-        await page.keyboard.press('Escape')
+        await expect(page.get_by_role('button',name='Settings',exact=True)).to_have_count(0)
         payload = await export(page)
-        # Optimize owns routing: A* (same routes as Dijkstra, ~2x faster) to the quickest arrival.
-        assert payload['routing']['algorithm']=='astar'
-        assert payload['routing']['objective']=='travel'
-        assert payload['routing']['vehicle_feet_per_model_step']==1600  # End = fastest pace
+        # Random follows ordinary shortest-road routes.
+        assert payload['routing']['algorithm']=='random'
+        assert payload['routing']['objective']=='unoptimized'
+        assert payload['routing']['vehicle_feet_per_model_step']==480
         await page.get_by_role('button',name='Play',exact=True).click()
         # Keep polling faster than the 600ms animation, and resolve the locator
         # again across Streamlit component replacement on each rerun.

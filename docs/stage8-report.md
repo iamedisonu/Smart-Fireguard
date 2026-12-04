@@ -106,32 +106,49 @@ probability from temperature. The moisture and temperature mappings are stated
 assumptions, not calibrations. The town map stays synthetic; only the weather is
 real. Days are listed largest real fire first (2021-08-02, Varympompi).
 
-**Current presentation runs.** With the shared station, 64-unit tanks and the same initial seed, the Wind toward homes scenario ended with 6 of 6 assets burning or burned with no crew, 5 with one truck and 3 with three trucks. Using the FireCube weather from August 2, 2021 produced the same three counts. Each run used the synthetic town and stopped when the fire and fleet finished, with an 80-update cap. These are counts at the end of each simulation. They do not measure historical property damage.
-
-**Historical comparison: 16-unit tanks, separate starting stations, and 0.75 outer-soak moisture.** These measurements used preventive soaking and separate stations. The current model only wets actively burning cells.
-
-**Measured effect** (`python -m fireguard.experiments.dispatch`, 80 steps, same
-fire seed in every run; buildings lost (value) · share of fuel burned;
-reports/dispatch_summary.csv):
+**Measured effect, current model** (`python -m fireguard.experiments.dispatch`,
+December 3; 12 buildings, random firebreaks, priority dispatch, 800 ft per step,
+80-step cap, the same fire seed in every run; buildings lost of 12 (value) ·
+share of fuel burned; reports/dispatch_summary.csv):
 
 | Conditions | No crew | 1 AI truck | 3 AI trucks |
 | --- | ---: | ---: | ---: |
-| Wind toward homes | 6 ($44.7M) · 98% | 2 ($9.0M) · 70% | 0 ($0.0M) · 33% |
-| Calm conditions | 5 ($39.9M) · 85% | 0 ($0.0M) · 24% | 0 ($0.0M) · 4% |
-| Dense dry fuel | 6 ($44.7M) · 99% | 2 ($9.0M) · 71% | 0 ($0.0M) · 23% |
-| Wind toward ocean | 6 ($44.7M) · 91% | 0 ($0.0M) · 25% | 0 ($0.0M) · 3% |
-| FireCube 2021-08-02 | 6 ($44.7M) · 100% | 2 ($9.0M) · 72% | 0 ($0.0M) · 23% |
-| FireCube 2021-08-15 | 5 ($40.5M) · 98% | 1 ($4.2M) · 40% | 0 ($0.0M) · 14% |
-| FireCube 2017-08-12 | 6 ($44.7M) · 98% | 1 ($4.2M) · 66% | 0 ($0.0M) · 25% |
-| FireCube 2019-07-03 | 6 ($44.7M) · 97% | 1 ($4.2M) · 57% | 0 ($0.0M) · 18% |
-| FireCube 2018-07-22 | 6 ($44.7M) · 99% | 1 ($4.2M) · 54% | 0 ($0.0M) · 27% |
+| Calm conditions | 10 ($68.8M) · 92% | 10 ($66.3M) · 86% | 7 ($45.5M) · 70% |
+| Wind toward homes | 12 ($83.9M) · 93% | 11 ($71.4M) · 86% | 9 ($61.4M) · 80% |
+| Dense dry fuel | 12 ($83.9M) · 97% | 10 ($64.6M) · 90% | 10 ($65.2M) · 89% |
+| Wind toward ocean | 1 ($3.2M) · 23% | 1 ($3.2M) · 21% | 0 ($0.0M) · 8% |
+| FireCube 2021-08-02 | 12 ($83.9M) · 99% | 11 ($71.4M) · 96% | 10 ($65.2M) · 90% |
+| FireCube 2021-08-15 | 12 ($83.9M) · 97% | 11 ($71.4M) · 92% | 10 ($66.9M) · 82% |
+| FireCube 2017-08-12 | 12 ($83.9M) · 97% | 11 ($71.4M) · 94% | 8 ($55.6M) · 88% |
+| FireCube 2019-07-03 | 12 ($83.9M) · 97% | 10 ($66.3M) · 93% | 8 ($55.0M) · 77% |
+| FireCube 2018-07-22 | 11 ($74.7M) · 99% | 11 ($71.4M) · 95% | 9 ($57.8M) · 90% |
 
-One seed per condition on one synthetic town; these show the planner works as
-designed, not real-world effectiveness. Over three fire seeds per condition (21
-runs), three trucks lost 1 building in total and burned 19% of fuel on average;
-with a 200 ft hose the same runs burned 47%, so hose reach was kept at 300 ft.
-Holding trucks back to defend buildings only at the last moment burned slightly
-less forest (18%) but lost 21 buildings, so it was rejected.
+Trucks reduce losses in every condition, but in this larger 12-building town
+three trucks rarely save most buildings. One seed per condition; the
+multi-seed Random vs Optimize comparison below is the stronger evidence. An
+earlier version of this report showed zero losses with three trucks; that table
+came from a previous six-building model and no longer applies. The 300 ft hose
+and defend-early rules were tuned on that earlier model and were not re-tuned.
+
+**Random vs Optimize over 10 fire seeds** (`python -m fireguard.experiments.strategy`,
+December 4; three trucks at the dashboard defaults: 1,200 ft per step, A*
+quickest-arrival routes, routes blocked at 2 of 6 forecast runs; paired runs,
+so both strategies face the same fire for each seed; reports/strategy_summary.csv).
+Random = random firebreaks and random job choice. Optimize = GA firebreaks and
+priority dispatch. Mean ± standard deviation over 10 seeds:
+
+| Conditions | Value lost, Random | Value lost, Optimize | Buildings lost (of 12), Random → Optimize | Fuel burned, Random → Optimize | Optimize better / tied / worse |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Calm conditions | $49.6M ± 22.6 | $14.2M ± 17.0 | 7.2 → 2.4 | 70% → 31% | 9 / 0 / 1 |
+| Wind toward homes | $54.1M ± 13.0 | $20.5M ± 20.6 | 8.3 → 3.1 | 75% → 31% | 10 / 0 / 0 |
+| Dense dry fuel | $60.3M ± 6.5 | $49.4M ± 23.5 | 9.0 → 7.6 | 86% → 74% | 7 / 0 / 3 |
+| Wind toward ocean | $5.7M ± 7.7 | $1.1M ± 3.4 | 0.9 → 0.1 | 16% → 6% | 6 / 4 / 0 |
+
+Across all 40 pairs Optimize lost less value in 32, tied in 4 and lost more in
+4 (two-sided sign test on the 36 untied pairs, p ≈ 2 × 10⁻⁶). The gain is
+smallest in dense dry fuel, where results vary most. Single runs can still go
+either way, so the live demo may show Random winning on a given seed. These are
+simulation results on one synthetic town, not real-world effectiveness.
 
 ## Real dataset: FireCube
 

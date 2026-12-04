@@ -27,11 +27,16 @@ export default function({data,parentElement,setTriggerValue}) {
     if(!crew) continue;
     let vehicle=state.vehicles.get(item.id);
     if(!vehicle) {vehicle={id:null,animation:null,raf:null};state.vehicles.set(item.id,vehicle);}
-    if(!motion.running || reduced || item.path?.length<2) {
+    if(!motion.running || reduced) {
       vehicle.id=motion.id;vehicle.animation=null;
+      vehicle.position=[Number(crew.dataset.cx)/20-.5,Number(crew.dataset.cy)/16-.5];
     } else if(vehicle.id!==motion.id) {
       vehicle.id=motion.id;
-      vehicle.animation={path:item.path,costs:item.costs||[],start:performance.now()};
+      const path=item.path || [];
+      if(path.length>1) {
+        const start=vehicle.position || path[0];
+        vehicle.animation={path:[start,...path.slice(1)],costs:item.costs||[],start:performance.now()};
+      } else vehicle.animation=null;
     }
     const effects=[...crew.querySelectorAll('[data-active-spray]'),
       ...[...svg.querySelectorAll('[data-wet-arrival]')].filter(e=>e.dataset.wetArrival===item.id)];
@@ -42,12 +47,13 @@ export default function({data,parentElement,setTriggerValue}) {
     const lengths=animation.path.slice(1).map((p,i)=>animation.costs[i] ?? Math.hypot(p[0]-animation.path[i][0],p[1]-animation.path[i][1]));
     const total=lengths.reduce((a,b)=>a+b,0);
     const draw=now=>{
-      const progress=Math.min(1,Math.max(0,(now-animation.start)/600));
+      const progress=Math.min(1,Math.max(0,(now-animation.start)/900));
       let distance=progress*total,index=0;
       while(index<lengths.length-1 && distance>lengths[index]) {distance-=lengths[index];index++;}
       const a=animation.path[index],b=animation.path[index+1];
       const ratio=lengths[index]>0?Math.min(1,distance/lengths[index]):1;
       const x=(a[0]+(b[0]-a[0])*ratio+.5)*20,y=(a[1]+(b[1]-a[1])*ratio+.5)*16;
+      vehicle.position=[x/20-.5,y/16-.5];
       const cx=Number(crew.dataset.cx),cy=Number(crew.dataset.cy);
       crew.setAttribute('transform',`translate(${x-cx},${y-cy})`);
       crew.dataset.animating=progress<1?'true':'false';
@@ -118,7 +124,9 @@ export default function({data,parentElement,setTriggerValue}) {
       }
     };
   }
-  return ()=>{for(const vehicle of state.vehicles.values()) if(vehicle.raf) cancelAnimationFrame(vehicle.raf);};
+  // Each new render cancels previous frames above. Cleanup must not cancel
+  // a newer render's frame through the shared vehicle state.
+  return ()=>{};
 }
 ''',
 )

@@ -38,48 +38,38 @@ Use the single FireGuard dashboard. See `docs/fireguard-dashboard.md` for its co
 “I’ll show the same fire under three strategies: no barriers, random barriers, and the genetic algorithm.”
 
 **0:05 — Incident map (15 s)**
-- Keep **Wind toward homes**. Point to the ocean, current fire, forecast and valued assets.
+- Keep **Calm conditions** or pick **Wind toward homes** in Settings. Point to the
+  fire, forecast spread, the 12 valued buildings and the three trucks on East access.
 - “These are synthetic assets. Wind and fuel shape the modeled fire outlook.”
 
-**0:20 — Next priority and route (15 s)**
-- Select an asset. Show its value, exposure, arrival ticks and road approach.
-- “If the forecast blocks access, the app reports no route under those exclusions.”
+**0:20 — Random first (30 s)**
+- **Strategy → Random**, then **Play**. Trucks pick jobs at random and the
+  firebreaks are random: this is the control group.
+- Each truck drives the quickest open road to its job (A*; Dijkstra finds the
+  same routes about twice as slowly). The red badge shows the route length.
 
-**0:35 — Containment strategies (25–40 s)**
-- Under **Containment strategy**, choose **Random firebreaks** or **GA firebreaks**,
-  then **Apply strategy & restart**. Press **Play** to advance the same map.
-- “The GA evaluates candidate firebreak layouts against the CA, including asset hits.”
-- If GA is already prepared, use **Reset incident** to replay that layout.
+**0:50 — Optimize (40 s)**
+- **Reset**, then **Strategy → Optimize** (the GA takes about 30 s), then **Play**.
+- “The GA tests firebreak layouts against the fire model. The closest truck hits
+  the fire while it is small; the others defend the most threatened, most
+  valuable buildings, then attack the head of the fire.”
+- Read the **AI (A* · Fastest)** line as it changes (hover it for the reasons).
 
-**1:15 — Why did it choose that? (30 s)**
-- Click **Why?** (next to the status line) → **Firebreak plan** tab.
-- For **None**: "This is the control group: no barriers, so this burned share is what
-  the plans must beat." For **Random**: "Same budget, placed blindly — the table
-  shows each cell is just somewhere, often upwind where it does nothing."
-  For **GA**: "Each cell sits downwind or on the flank, between the fire and a
-  building. The chart shows fitness dropping each generation."
+**1:30 — Why did it choose that? (30 s)**
+- Click **Why?** → **Firebreak plan**: each GA cell sits downwind or on the flank,
+  and the chart shows fitness improving each generation. **Crew decisions** lists
+  every truck's choice and reason.
 
-**1:45 — Real weather (15 s)**
-- Settings → **Real weather day (FireCube)** → pick **2021-08-02** (the
-  Varympompi fire). "This is the measured wind, humidity, rain and heat of that
-  day in Attica. Dry, hot, strong north wind — the fire spreads fast."
+**2:00 — Real weather (15 s)**
+- Settings → **Real weather day (FireCube)** → **2021-08-02** (the Varympompi
+  fire): measured wind, humidity, rain and heat applied to the town. This resets
+  the strategy to Random; choose Optimize again to compare.
 
-**2:00 — Three AI trucks (40 s)**
-- Turn on **AI dispatch** (Settings → Fire trucks is 3 by default); it starts playing.
-- "The truck closest to the fire hits it while it is small; the other two
-  defend the most valuable buildings first, then join the attack at the head
-  of the fire, where it spreads fastest."
-- Read the **AI ·** line as it changes (hover it for the full reason). Trucks
-  refill at the hydrant that is cheapest to reach *and* on the way to the next job.
-- Open **Why? → Crew decisions**: every truck's choice and reason, in order.
-- "Without trucks this day loses 6 buildings and almost all the forest. One
-  truck: 2 buildings, 72%. Three trucks: no buildings, 23%."
-(reports/dispatch_summary.csv)
-
-**Optional — Integrated comparison**
-- Expand **Compare containment strategies** and press **Compare strategies**.
-- All three use identical starting conditions, weather, seed and applied budget.
-  The comparison pauses playback and preserves the current map. Allow 30–90 s.
+**2:15 — The evidence (20 s)**
+- “One run can go either way. Over 10 fire seeds in 4 conditions, Optimize lost
+  less building value than Random in 32 of 40 paired runs, with 4 ties. With wind
+  toward homes it cut the average loss from $54M to $21M.”
+  (reports/strategy_summary.csv)
 
 **Close the demo**
 “The live coastal case is separate from our original Stage 7 experiment scenarios.
@@ -137,8 +127,8 @@ Only if QuickTime fails: prop phone, record screen + light narration, AirDrop th
 
 - [ ] Title spoken or a text slide at start: “FireGuard AI demo — backup”
 - [ ] Scenario name visible (Wind toward homes or Dense dry fuel)\
-- [ ] None → Random → GA in that order
-- [ ] Compare stats visible (burned / protected / resources)
+- [ ] Random → Optimize in that order
+- [ ] Multi-seed result spoken (32 of 40 runs better)
 - [ ] One honest sentence: class demo; no NIROPS perimeter claim
 - [ ] File plays on another machine without your venv
 

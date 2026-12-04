@@ -18,7 +18,7 @@ def test_default_view_is_map_and_assets_without_guide_or_confidence_claims():
     assert '100%' not in text
     assert 'Estimated value' not in text
     assert not app.info and not app.warning
-    assert any(b.key == 'asset_A' for b in app.button)
+    assert not any(b.key == 'asset_A' for b in app.button)
     assert any(b.label == 'Settings' for b in app.button) or app.get('popover')
 
 
@@ -33,15 +33,10 @@ def test_playback_does_not_advance_on_every_interaction():
     assert not session.tick_due(now=started + 1.2)
 
 
-def test_transient_empty_condition_selection_keeps_applied_model(monkeypatch):
+def test_retired_fleet_setting_does_not_override_the_three_truck_default(monkeypatch):
     from fireguard.ui import response_app
-    session = ResponseSession()
-    name = session.scenario_name
-    state = {'response_session':session,'incident_scenario':None}
-    monkeypatch.setattr(response_app.st,'session_state',state)
-    response_app._change_scenario()
-    assert session.scenario_name == name
-    assert state['incident_scenario'] == name
+    monkeypatch.setattr(response_app.st,'session_state',{'response_fleet':1})
+    assert response_app._session().fleet_size == 3
 
 
 def test_comparison_reports_fuel_fraction_not_total_map_area():

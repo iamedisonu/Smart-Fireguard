@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from functools import lru_cache
 import heapq
+import random
 import math
 
 Point = tuple[float, float]
@@ -119,7 +120,7 @@ def demo_roads() -> tuple[Road, ...]:
         for i,corner in enumerate(corners):
             roads.append(curved_road(name,center,corner,.5 if i%2 else -.5,speed_factor=.8))
     # Neighborhood lanes and direct shortcuts to houses and fire-line cross-streets.
-    for name,a,b,bend,speed in (
+    for name,start,end,bend,speed in (
         ('Cedar lane',(16,11),(22,16),.3,.75),
         ('North lane',(16,11),(22,6),-.3,.75),
         ('West lane',(16,11),(10,16),.25,.70),
@@ -164,7 +165,7 @@ def demo_roads() -> tuple[Road, ...]:
         ('South east cross',(22,28),(34,31),.2,.75),
         ('South east cross',(34,28),(22,31),-.2,.75),
     ):
-        roads.append(curved_road(name,a,b,bend,speed_factor=speed))
+        roads.append(curved_road(name,start,end,bend,speed_factor=speed))
     return tuple(roads)
 
 
@@ -174,7 +175,7 @@ ROAD_NAMES = tuple(dict.fromkeys(r.name for r in demo_roads()))
 @lru_cache(maxsize=32)
 def with_access_roads(destinations: tuple[Cell, ...], staging: Point | None = None) -> tuple[Road, ...]:
     roads = list(demo_roads())
-    nodes = {p for r in roads for p in r.points}
+    nodes = {p for r in roads if r.speed_factor >= 1 for p in r.points}
     for i,target in enumerate(destinations):
         if target not in nodes:
             nearest = min(nodes,key=lambda p:(math.dist(p,target),p))
@@ -268,9 +269,85 @@ def search_roads(roads: tuple[Road,...], start: Point, blocked: set[Cell],
     return SearchResult(start,distances,parents,expanded)
 
 
+def _random_route_with_seed(
+    roads: tuple[Road, ...],
+    start: Point,
+    goal: Point,
+    blocked: set[Cell],
+    closures: set[str],
+    seed: str,
+) -> list[Point] | None:
+    graph = road_graph(roads)
+    if start not in graph or goal not in graph or cell_at(start) in blocked or cell_at(goal) in blocked:
+        return None
+    rng = random.Random(seed)
+    start_dist = max(1.0, math.dist(start, goal))
+
+    def _random_dfs(*, bounded: bool) -> list[Point] | None:
+        parents: dict[Point, Point] = {}
+        visited = {start}
+        closest = {start: start_dist}
+        stack = [start]
+        while stack:
+            node = stack.pop()
+            if node == goal:
+                path = [goal]
+                while path[-1] != start:
+                    path.append(parents[path[-1]])
+                return list(reversed(path))
+            edges = list(graph[node])
+            rng.shuffle(edges)
+            for edge in edges:
+                if edge.end in visited or edge.road in closures or edge.footprint & blocked:
+                    continue
+                access = edge.road.startswith(('Building access', 'Crew access'))
+                distance = math.dist(edge.end, goal)
+                if bounded and not access:
+                    if distance > closest[node] + 4.0:
+                        continue
+                    if start[0] > goal[0] + 1.0 and edge.end[0] < goal[0] - 2.0:
+                        continue
+                    if start_dist > 2.0:
+                        overshoot = ((edge.end[0] - goal[0]) * (start[0] - goal[0])
+                                     + (edge.end[1] - goal[1]) * (start[1] - goal[1])) / start_dist
+                        if overshoot < -2.0:
+                            continue
+                closest[edge.end] = distance if access else min(closest[node], distance)
+                visited.add(edge.end)
+                parents[edge.end] = node
+                stack.append(edge.end)
+        return None
+
+    return _random_dfs(bounded=True) or _random_dfs(bounded=False)
+
+
+def random_route_candidates(
+    roads: tuple[Road, ...],
+    start: Point,
+    goal: Point,
+    blocked: set[Cell],
+    closures: set[str],
+    *,
+    count: int = 4,
+) -> list[list[Point]]:
+    """Return distinct random road path possibilities between start and goal."""
+    seen: set[tuple[Point, ...]] = set()
+    candidates: list[list[Point]] = []
+    for k in range(count * 3):
+        path = _random_route_with_seed(roads, start, goal, blocked, closures, f'{start!r}:{goal!r}:{k}')
+        if path and tuple(path) not in seen:
+            seen.add(tuple(path))
+            candidates.append(path)
+            if len(candidates) >= count:
+                break
+    return candidates
+
+
 def find_route(roads: tuple[Road, ...], start: Point, goal: Point,
                blocked: set[Cell], closures: set[str], *, algorithm: str = 'astar',
                metric: str = 'distance') -> list[Point] | None:
+    if algorithm == 'random':
+        return _random_route_with_seed(roads, start, goal, blocked, closures, repr((start, goal)))
     return search_roads(roads,start,blocked,closures,goal=goal,algorithm=algorithm,metric=metric).path_to(goal)
 
 

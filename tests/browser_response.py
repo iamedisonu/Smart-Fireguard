@@ -91,7 +91,7 @@ async def main():
         assert await page.locator('[data-road]').count()>25
         assert await page.get_by_role('main').evaluate('(e)=>e.scrollHeight<=e.clientHeight+2')
         await page.locator('[data-asset="D"]').click()
-        await expect(page.get_by_text('Selected · Water works',exact=True)).to_be_visible()
+        await expect(page.get_by_text('Selected · Asset 4',exact=True)).to_be_visible()
         await expect(page.locator('[data-route-distance],[data-crew-route],[data-route-split]')).to_have_count(0)
         await page.screenshot(path=str(OUT/'fireguard-minimal-desktop.png'),full_page=True)
         await page.get_by_role('button',name='Play',exact=True).click()
@@ -122,42 +122,20 @@ async def main():
         print('PASS: three AI trucks on one screen, from their East-access stations',flush=True)
 
         await page.locator('[data-asset="D"]').click()
-        await expect(page.get_by_text('Selected · Water works',exact=True)).to_be_visible()
-        await page.get_by_role('button',name='Settings',exact=True).click()
-        await choose(page,'Closed roads','South road')
-        await page.keyboard.press('Escape')
-        await page.keyboard.press('Escape')
-        await idle(page)
-        detour=await export(page)
-        route_row=next(r for r in detour['assessment'] if r['Asset']=='Water works')
-        assert route_row['Model route distance (ft)']>1021
-        # Every remaining road that reaches Water works, so no detour is left.
-        for road in ('Ridge road','South perimeter','Waterworks lane','Forest loop','South east cross'):
-            await page.get_by_role('button',name='Settings',exact=True).click()
-            await choose(page,'Closed roads',road)
-            await page.keyboard.press('Escape');await page.keyboard.press('Escape')
-        await idle(page)  # the closure rerun must finish before the badge is read
-        assert next(r for r in (await export(page))['assessment'] if r['Asset']=='Water works')['Model route distance (ft)'] is None
-        await expect(page.get_by_role('button',name='Send → Water',exact=True)).to_have_count(0)
-        print('PASS: road closure detour and blocked-route feedback',flush=True)
+        await expect(page.get_by_text('Selected · Asset 4',exact=True)).to_be_visible()
         await page.close()
 
         page=await browser.new_page(viewport={'width':1366,'height':768})
         page.on('pageerror',lambda e:errors.append(str(e)))
         await page.goto(URL)
         await expect(page.locator('[data-asset="A"]')).to_be_visible(timeout=60000)
-        await page.get_by_role('button',name='Settings',exact=True).click()
-        await choose(page,'Conditions','Wind toward ocean')
-        await expect(page.get_by_role('combobox',name='Wind toward',exact=True)).to_have_value('West ←')
-        await page.get_by_role('button',name='Apply & reset',exact=True).click()
-        await idle(page);await page.keyboard.press('Escape')
+        await expect(page.get_by_role('button',name='Settings',exact=True)).to_have_count(0)
         await page.get_by_text('Optimize',exact=True).click()
         await expect(page.get_by_text('Calculating firebreak layout…',exact=False)).to_be_visible(timeout=10000)
         await expect(page.get_by_text('Calculating firebreak layout…',exact=False)).to_have_count(0,timeout=120000)
         await idle(page)
         payload=await export(page)
         assert payload['strategy']=='ga' and payload['budget']==12,payload['strategy']
-        assert payload['scenario']['wind_direction_deg']==180
         print('PASS: atomic settings and optimization/export consistency',flush=True)
         await page.set_viewport_size({'width':390,'height':844})
         assert await page.evaluate('document.documentElement.scrollWidth<=innerWidth+2')

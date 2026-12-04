@@ -47,6 +47,7 @@ def test_shortest_route_uses_roads_and_detours_around_closure():
 
 def test_route_hazards_include_fire_buffer_and_forecast():
     session = ResponseSession()
+    session.route_algorithm = "astar"
     pred = forecast(session.sim, horizon=1, samples=1)
     pred.probability[28, 44] = 1.0
     hazards = route_hazards(session.sim, pred, threshold=0.5)
@@ -83,6 +84,7 @@ def test_wind_and_reset_rebuild_state_and_clear_deployments():
 def test_crew_defends_a_forecast_asset_only_when_it_arrives_first():
     """Crews protect structures ahead of the fire, never into its modeled arrival."""
     session = ResponseSession()
+    session.route_algorithm = "astar"
     pred = forecast(session.sim, horizon=1, samples=1)
     asset = next(a for a in session.assets if a.name == 'Cedar homes')
     x, y = asset.cell

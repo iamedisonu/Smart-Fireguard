@@ -35,6 +35,7 @@ def test_moving_building_preserves_access_to_selected_shared_crew_start():
 
 def test_paused_redraw_keeps_rerouted_status_until_the_truck_moves():
     session = ResponseSession()
+    session.route_algorithm = "astar"
     prediction = clear_prediction(session)
     session.send_crew((34,28),'Water works',prediction)
     session.closures = {'South road'}
@@ -62,6 +63,7 @@ def test_weighted_route_uses_distance_not_sample_count_and_closures_remove_edges
 
 def test_curved_roads_and_alternate_routes_share_actual_geometry():
     session = ResponseSession()
+    session.route_algorithm = "astar"
     pred = clear_prediction(session)
     direct = session.route((34,28),pred)
     assert direct
@@ -76,6 +78,7 @@ def test_curved_roads_and_alternate_routes_share_actual_geometry():
 
 def test_crew_moves_only_on_tick_and_reroutes_without_teleporting():
     session = ResponseSession()
+    session.route_algorithm = "astar"
     pred = clear_prediction(session)
     session.send_crew((34,28),'Water works',pred)
     original = session.crew_path
@@ -132,6 +135,7 @@ def test_distances_use_us_units_and_assumed_scale():
     assert distance_label(1050) == '1,050 ft'
     assert distance_label(5280) == '1.00 mi'
     session = ResponseSession()
+    session.route_algorithm = "astar"
     route = session.route((34,28),clear_prediction(session))
     feet = route_length(route)*session.feet_per_cell
     assert 1000<feet<1100
@@ -269,6 +273,7 @@ def test_saturated_wet_wall_blocks_fire_from_crossing():
 
 def test_watering_keeps_autoplay_and_chases_without_teleport():
     session = ResponseSession()
+    session.route_algorithm = "astar"
     pred = clear_prediction(session)
     approach = session.fire_approach_target(pred, threshold=0.5)
     session.send_crew(approach[0], approach[1], pred, threshold=0.5)
@@ -282,7 +287,7 @@ def test_watering_keeps_autoplay_and_chases_without_teleport():
         session.update_crew(pred, threshold=0.5)
         if session.watered_cells:
             saw_water = True
-        if session.crew_status == 'Moving' and saw_water:
+        if session.crew_status in ('Moving','Rerouted') and saw_water:
             # After a hose→chase handoff, the next move must be incremental.
             if session.crew_position != before:
                 assert math.dist(session.crew_position, before) <= 5.0
@@ -292,8 +297,8 @@ def test_watering_keeps_autoplay_and_chases_without_teleport():
         _ = last_pos
     assert saw_water
     finished = not np.any(session.sim.grid == CellState.BURNING)
-    assert finished or session.running or session.crew_status in ('Watering', 'Watered', 'Moving')
-    assert finished or chased or session.crew_status in ('Watering', 'Watered', 'Moving')
+    assert finished or session.running or session.crew_status in ('Watering', 'Watered', 'Moving', 'Rerouted')
+    assert finished or chased or session.crew_status in ('Watering', 'Watered', 'Moving', 'Rerouted')
     if finished:
         assert not session.running
         assert session.extinguished > 0

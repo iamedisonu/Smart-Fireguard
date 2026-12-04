@@ -37,6 +37,10 @@ class Asset:
     occupants: int
     criticality: float = 1.0
 
+    @property
+    def label(self) -> str:
+        return f'Asset {ord(self.id)-64}'
+
 
 ASSETS = (
     Asset('A', 'Cedar homes', '12 homes', (22, 16), 12_500_000, 120, 2.0),
@@ -120,8 +124,8 @@ def coastal_scenario() -> dict[str, Any]:
         'fuel_cells': [list(a.cell) for a in ASSETS],
         'nonburnable_cells': [],
         'forbidden_barrier_cells': [list(c) for c in sorted(road_network())],
-        'wind_speed': 3.0, 'wind_direction_deg': 0.0, 'p_h': 0.44,
-        'moisture': 0.16, 'burn_residence': 2, 'max_steps': 60, 'seed': 27,
+        'wind_speed': 2.4, 'wind_direction_deg': 0.0, 'p_h': 0.38,
+        'moisture': 0.22, 'burn_residence': 2, 'max_steps': 60, 'seed': 27,
     }
 
 
@@ -270,8 +274,8 @@ class ResponseSession:
 
     extinguished: int = 0
     vehicle_feet_per_step: float = 800.0
-    route_algorithm: str = 'astar'
-    route_metric: str = 'travel'
+    route_algorithm: str = 'random'
+    route_metric: str = 'distance'
     route_threshold: float = .5
     navigation_horizon: int = 16
     navigation_samples: int = 6
@@ -323,6 +327,8 @@ class ResponseSession:
             if value is not None:
                 self.scenario[key] = float(value)
         self.strategy = 'random'
+        self.route_algorithm = 'random'
+        self.route_metric = 'distance'
         self.ga_fitness = None
         self.sim = simulation_from_scenario(self.scenario)
         self.barriers, _ = self._strategy_layout('random', self.budget)
@@ -448,7 +454,10 @@ class ResponseSession:
     def send_crew(self, target: Point, name: str, prediction: Forecast, *, threshold: float = .5) -> None:
         self.navigation_horizon, self.navigation_samples = prediction.horizon, prediction.samples
         self.route_threshold = threshold
-        self.crew_travelled = []
+        # Keep this update's traveled geometry when arrival immediately assigns
+        # another job. The renderer still needs it to animate the arrival.
+        if self.crew_step != self.motion_tick:
+            self.crew_travelled = []
         self.crew_travel_credit = 0.0
         path = self.route(
             target, prediction, threshold=threshold, approach_fire=(name == 'Active fire'),
@@ -470,14 +479,31 @@ class ResponseSession:
         elapsed = max(0,self.motion_tick-self.crew_step)
         self.crew_step = self.motion_tick
         if self.crew_status == 'Watered' and not self.fire_in_reach():
-            if elapsed:
-                self._refresh_watering_status(prediction,threshold=threshold)
-            return
+            if not elapsed or not self._refresh_watering_status(prediction,threshold=threshold):
+                return
         if self.crew_status == 'Watering':
-            if elapsed:
-                self._refresh_watering_status(prediction,threshold=threshold)
-            return
+            if not elapsed or not self._refresh_watering_status(prediction,threshold=threshold):
+                return
         fighting = self._fighting_fire()
+        if fighting and elapsed:
+            if self.fire_in_reach():
+                self.crew_status = 'Watering'
+                self.crew_path = [self.crew_position]
+                self.apply_watering()
+                return
+            tx,ty = cell_at(self.crew_target)
+            target_has_fire = any(max(abs(int(x)-tx),abs(int(y)-ty)) <= self.water_radius
+                                  for y,x in np.argwhere(self.sim.grid == CellState.BURNING))
+            if not target_has_fire:
+                mission = self.plan_mission(prediction,threshold=threshold)
+                if mission is None:
+                    self.crew_status = 'Blocked'
+                    self.crew_path = None
+                    self.crew_travel_credit = 0.0
+                    return
+                self.crew_target,self.crew_destination,reason = mission
+                self.crew_path = None
+                self._explain(reason)
         if (not fighting and self.crew_status in ('Arrived', 'Watering', 'Watered')
                 and cell_at(self.crew_position) == cell_at(self.crew_target)):
             self.crew_path = [self.crew_position]
@@ -614,49 +640,143 @@ class ResponseSession:
         self.revision += 1
         return len(flames)
 
+    def _team_fire_slice(self, burning: list[Cell]) -> tuple[set[Cell], set[Cell]]:
+        """Split the map into equal zones per truck; clear zones help teammates."""
+        covered_by_others: set[Cell] = set()
+        burning_set = set(burning)
+        for i, crew in enumerate(self.crews):
+            if i == self.active or crew.water <= 0 or crew.status in ('Blocked', 'Out of water'):
+                continue
+            if crew.destination != 'Active fire':
+                continue
+            ref = cell_at(crew.position) if crew.status == 'Watering' else (
+                cell_at(crew.target) if crew.target is not None else None
+            )
+            if ref is None:
+                continue
+            rx, ry = ref
+            for fx, fy in burning:
+                if max(abs(fx - rx), abs(fy - ry)) <= self.water_radius:
+                    covered_by_others.add((fx, fy))
+
+        active_crews = [
+            i for i, c in enumerate(self.crews)
+            if c.water > 0 and c.status != 'Out of water'
+        ]
+        if len(active_crews) <= 1 or self.active not in active_crews or not burning:
+            return burning_set, covered_by_others
+
+        xs = [self.crews[i].station[0] for i in active_crews]
+        ys = [self.crews[i].station[1] for i in active_crews]
+        use_y = (max(ys) - min(ys)) >= (max(xs) - min(xs))
+        span = self.sim.height if use_y else self.sim.width
+
+        ordered_crews = sorted(
+            active_crews,
+            key=lambda i: (self.crews[i].station[1] if use_y else self.crews[i].station[0], i),
+        )
+        rank = ordered_crews.index(self.active)
+        k = len(ordered_crews)
+        lo = (rank * span) / k
+        hi = ((rank + 1) * span) / k
+        zone_fire = {
+            (x, y) for x, y in burning
+            if lo <= (y if use_y else x) < hi or (rank == k - 1 and (y if use_y else x) >= hi)
+        }
+        return zone_fire, covered_by_others
+
     def fire_approach_target(self, prediction: Forecast, *, threshold: float = .5,
                              toward: Cell | None = None) -> tuple[Point,str] | None:
-        """One Dijkstra search finds the nearest reachable road hose position.
-
-        Each candidate must actually reach a flame from the road; a point behind
-        a closure or across a broken route is never stitched into a shortcut.
-        """
-        burning = {(int(x),int(y)) for y,x in np.argwhere(self.sim.grid==CellState.BURNING)}
+        """Choose a reachable hose position splitting fire equally without going behind."""
+        burning = [(int(x),int(y)) for y,x in np.argwhere(self.sim.grid==CellState.BURNING)]
         if not burning:
             return None
-        # Focus on the active advancing front (burning cells bordering unburned fuel),
-        # so trucks intercept live fire instead of arriving at burned-out ash.
-        grid = self.sim.grid
-        front = {
-            (x, y) for x, y in burning
-            if any(
-                0 <= x + dx < self.sim.width and 0 <= y + dy < self.sim.height
-                and int(grid[y + dy, x + dx]) == CellState.FUEL
-                for dx in (-1, 0, 1) for dy in (-1, 0, 1)
-            )
-        } or burning
-        # Other trucks already on the fire: split into teams on different stretches.
-        others = [cell_at(c.target) for i, c in enumerate(self.crews)
-                  if i != self.active and c.target is not None and c.destination == 'Active fire']
-        spacing = 2 * self.water_radius + 1
-        # Stopping the downwind head stops the spread; the tail is already burning out.
-        toward = toward or self.fire_head()
+        focus = toward or self.fire_head() or burning[0]
         blocked = route_hazards(self.sim,prediction,threshold=threshold,tight=True)
-        blocked.update(tuple(c) for c in self.scenario['nonburnable_cells'])
-        result = search_roads(self.mapped_roads(),self.crew_position,blocked,self.closures,
-                              algorithm='dijkstra',metric=self.route_metric)
-        per_step = self.vehicle_feet_per_step / self.feet_per_cell
-        candidates = []
-        for node,cost in result.costs.items():
-            cx,cy = cell_at(node)
-            covered = [(x,y) for x,y in front if max(abs(cx-x),abs(cy-y))<=self.water_radius]
-            if not covered:
-                continue
-            # With a target, attack the flames closest to it (the side the fire is heading).
-            danger = 0.0 if toward is None else min(max(abs(x-toward[0]),abs(y-toward[1])) for x,y in covered)
-            crowded = sum(max(abs(cx-ox),abs(cy-oy)) < spacing for ox,oy in others)
-            candidates.append((cost/per_step + 0.8*danger + 3.5*crowded, -len(covered), node))
-        return (min(candidates)[2],'Active fire') if candidates else None
+        others = [cell_at(c.target) for i,c in enumerate(self.crews)
+                  if i != self.active and c.target is not None and c.destination == 'Active fire']
+        my_slice, covered_by_others = self._team_fire_slice(burning)
+        nodes = {p for road in self.navigation_roads() for p in road.points}
+        burning_set = set(burning)
+        # Dense road sampling shares grid cells. Compute hose coverage once per
+        # cell, rather than scanning every burning cell for every road point.
+        coverage_by_cell = {
+            (cx,cy): [(x,y)
+                      for y in range(cy-self.water_radius,cy+self.water_radius+1)
+                      for x in range(cx-self.water_radius,cx+self.water_radius+1)
+                      if (x,y) in burning_set]
+            for cx,cy in {cell_at(p) for p in nodes}
+        }
+        coverage = {p:coverage_by_cell[cell_at(p)] for p in nodes if cell_at(p) not in blocked}
+        candidates = [p for p,flames in coverage.items() if flames]
+
+        fc_x = sum(x for x, _ in burning) / len(burning)
+        fc_y = sum(y for _, y in burning) / len(burning)
+        cx, cy = self.crew_position
+        wind_a = math.radians(self.sim.params.wind_direction_deg)
+        wx, wy = math.cos(wind_a), math.sin(wind_a)
+        active_crews = [
+            i for i, c in enumerate(self.crews)
+            if c.water > 0 and c.status not in ('Blocked', 'Out of water')
+        ]
+        sneak_cells = {
+            (fx, fy) for fx, fy in burning
+            if self.sim.params.wind_speed > 0 and any(
+                c.water > 0 and c.status not in ('Blocked', 'Out of water')
+                and ((fx - c.position[0]) * wx + (fy - c.position[1]) * wy) >= -0.5
+                for c in self.crews
+            )
+        }
+        my_sneak_cells = {
+            cell for cell in sneak_cells
+            if not active_crews or min(
+                active_crews,
+                key=lambda i: (math.dist(self.crews[i].position, cell), i),
+            ) == self.active
+        }
+
+        def is_behind(p: Point) -> bool:
+            if my_sneak_cells and any(f in my_sneak_cells for f in coverage[p]):
+                return False
+            if (p[0] - fc_x) * (cx - fc_x) + (p[1] - fc_y) * (cy - fc_y) < -1e-6:
+                return True
+            return self.sim.params.wind_speed > 0 and ((p[0] - fc_x) * wx + (p[1] - fc_y) * wy) < -0.25
+
+        def position_score(p: Point) -> tuple:
+            flames = coverage[p]
+            uncovered = [f for f in flames if f not in covered_by_others]
+            sneak_uncovered = [f for f in uncovered if f in my_sneak_cells]
+            nearby_leftover = [
+                f for f in uncovered
+                if max(abs(f[0] - cx), abs(f[1] - cy)) <= self.water_radius + 3
+            ]
+            uncovered_in_slice = [f for f in uncovered if f in my_slice]
+            in_slice = [f for f in flames if f in my_slice]
+            crowded = sum(max(abs(p[0]-o[0]),abs(p[1]-o[1])) <= self.water_radius for o in others)
+            tier = 0 if uncovered_in_slice else (1 if uncovered else (2 if in_slice else 3))
+            cover_count = len(uncovered_in_slice) if uncovered_in_slice else len(uncovered)
+            lead_wind = max((f[0] * wx + f[1] * wy) for f in (uncovered or flames))
+            return (
+                0 if sneak_uncovered else (1 if nearby_leftover else 2),
+                tier,
+                crowded,
+                -round(lead_wind, 2),
+                -cover_count,
+                round(math.dist(p, self.crew_position), 2),
+                min(math.dist(f,focus) for f in flames),
+                p,
+            )
+
+        front = [p for p in candidates if not is_behind(p)]
+        for node in sorted(front, key=position_score):
+            if self.route(node,prediction,threshold=threshold,approach_fire=True):
+                return node,'Active fire'
+        if self.route_algorithm != 'random':
+            behind = [p for p in candidates if is_behind(p)]
+            for node in sorted(behind, key=position_score):
+                if self.route(node,prediction,threshold=threshold,approach_fire=True):
+                    return node,'Active fire'
+        return None
 
     def set_scenario(self, name: str) -> None:
         if name not in SCENARIOS:
@@ -784,6 +904,8 @@ class ResponseSession:
         barriers, fitness = self._strategy_layout(strategy, k)
         self.barriers, self.ga_fitness = barriers, fitness
         self.strategy, self.budget = strategy, k
+        self.route_algorithm = 'astar' if strategy == 'ga' else 'random'
+        self.route_metric = 'distance'
         self.comparison = []
         self.restart()
 
@@ -806,13 +928,26 @@ class ResponseSession:
         self.comparison = rows
         return rows
 
+    def navigation_roads(self) -> tuple[Road, ...]:
+        """Both strategies use the same physical network."""
+        return self.mapped_roads()
+
     def route(self, target: Point, prediction: Forecast, *, threshold: float = 0.5,
               approach_fire: bool = False) -> list[Point] | None:
         blocked = route_hazards(self.sim, prediction, threshold=threshold, tight=True)
         blocked.update(tuple(c) for c in self.scenario['nonburnable_cells'])
-        if not approach_fire:
+        if not approach_fire and self.route_algorithm != 'random':
             blocked |= self.unsafe_forecast_cells(prediction, blocked, threshold=threshold)
-        return find_route(self.mapped_roads(), self.crew_position, target, blocked, self.closures,
+        if self.route_algorithm == 'random' and self.crew_path:
+            path = self.crew_path
+            if path[0] == self.crew_position and path[-1] == target:
+                try:
+                    edges = route_edges(self.navigation_roads(),path,self.closures)
+                    if not any(edge.footprint & blocked for edge in edges):
+                        return list(path)
+                except ValueError:
+                    pass
+        return find_route(self.navigation_roads(), self.crew_position, target, blocked, self.closures,
                           algorithm=self.route_algorithm,metric=self.route_metric)
 
     def unsafe_forecast_cells(self, prediction: Forecast, blocked: set[Cell], *,
@@ -853,81 +988,20 @@ class ResponseSession:
         return blocked | self.unsafe_forecast_cells(prediction, blocked, threshold=threshold)
 
     def plan_mission(self, prediction: Forecast, *, threshold: float = .5
-                     ) -> tuple[Point, str, str] | None:
-        """Choose the crew's next job and say why.
-
-        1. Send the closest truck to hit the active fire head while it is small.
-        2. Defend buildings in the fire's immediate path (arriving within
-           ``IMMEDIATE_THREAT_STEPS``) by value at risk, if reachable first.
-        3. Otherwise attack the active fire front heading toward threatened
-           buildings instead of idling at distant, unthreatened structures.
-        """
+                     ) -> tuple[Point,str,str] | None:
+        """Both modes attack live fire, focusing on the highest-priority threatened asset."""
         if self.water <= 0:
             return None
-        per_step = self.vehicle_feet_per_step / self.feet_per_cell
-        roads = self.mapped_roads()
-        claimed = {c.destination for i, c in enumerate(self.crews)
-                   if i != self.active and c.status not in ('Blocked', 'Out of water')}
-        threatened = [r for r in rank_assets(self.assets, self.sim, prediction)
-                      if r.status == 'Threatened' and r.score > 0 and r.asset.id not in self.protected_assets
-                      and r.asset.name not in claimed]
-        burning = bool(np.any(self.sim.grid == CellState.BURNING))
-        top = threatened[0] if threatened else None
-        if self.strategy == 'random':
-            if burning and len(self.crews) > 1 and self._initial_attack_truck():
-                approach = self.fire_approach_target(prediction, threshold=threshold, toward=None)
-                if approach is not None:
-                    return (approach[0], approach[1],
-                            'Random baseline: heading to active fire without priority targeting')
-            candidates = [
-                a for a in self.assets
-                if a.id not in self.protected_assets and a.name not in claimed
-                and int(self.sim.grid[a.cell[1], a.cell[0]]) not in (CellState.BURNING, CellState.BURNED)
-            ]
-            rng = np.random.default_rng([int(self.scenario['seed']), self.motion_tick, self.active, 99])
-            for idx in rng.permutation(len(candidates)):
-                asset = candidates[int(idx)]
-                path = self.route(asset.cell, prediction, threshold=threshold)
-                if path:
-                    eta = route_cost(roads, path, metric='travel') / per_step
-                    return (asset.cell, asset.name,
-                            f'Random baseline: dispatched to {asset.name} (${asset.value/1e6:.1f}M) without priority ranking; crew there in {eta:.0f} steps')
-            if burning:
-                approach = self.fire_approach_target(prediction, threshold=threshold, toward=None)
-                if approach is not None:
-                    return approach[0], approach[1], 'Random baseline: heading to nearest open fire edge'
+        threatened = [r for r in rank_assets(self.assets,self.sim,prediction)
+                      if r.status in ('Threatened','Burning') and r.score > 0]
+        priority = threatened[0].asset if threatened else None
+        approach = self.fire_approach_target(prediction,threshold=threshold,
+                                             toward=priority.cell if priority else self.fire_head())
+        if approach is None:
             return None
-        if burning and len(self.crews) > 1 and self._initial_attack_truck():
-            toward = top.asset.cell if top else self.fire_head()
-            approach = self.fire_approach_target(prediction, threshold=threshold, toward=toward)
-            if approach is not None:
-                return (approach[0], approach[1],
-                        'Initial attack: intercepting the fire on the side nearest the highest-priority threatened asset')
-        imminent = [r for r in threatened if r.arrival is not None and r.arrival <= IMMEDIATE_THREAT_STEPS]
-        for pool in (imminent, threatened if not burning else ()):
-            options = []
-            for risk in pool:
-                path = self.route(risk.asset.cell, prediction, threshold=threshold)
-                if path:
-                    eta = route_cost(roads, path, metric='travel') / per_step
-                    options.append((risk.score / (1 + eta / 6.0), risk, eta))
-            if options:
-                _, risk, eta = max(options, key=lambda o: (o[0], -o[2]))
-                fire_eta = f', fire in about {risk.arrival:.0f}' if risk.arrival is not None else ''
-                steps = 'step' if round(eta) == 1 else 'steps'
-                return (risk.asset.cell, risk.asset.name,
-                        f'Defending {risk.asset.name}: ${risk.asset.value/1e6:.1f}M, '
-                        f'{round(risk.probability*prediction.samples)}/{prediction.samples} model runs reach it; '
-                        f'crew there in {eta:.0f} {steps}{fire_eta}')
-        if burning:
-            approach = self.fire_approach_target(prediction, threshold=threshold,
-                                                 toward=top.asset.cell if top else self.fire_head())
-            if approach is not None:
-                why = (f'Attacking toward {top.asset.name}: hitting the active fire front heading for it'
-                       if top else
-                       'Attacking the fire head: buildings are safe, so hit the downwind edge where it spreads fastest')
-                return approach[0], approach[1], why
-        return None
+        focus = f'asset {ord(priority.id)-64}' if priority else 'the advancing fire'
+        method = 'Random road route' if self.strategy == 'random' else 'A* shortest road route'
+        return approach[0],approach[1],f'{method}: attack active fire threatening {focus}'
 
     def fire_head(self) -> Cell | None:
         """The burning cell furthest downwind: where the fire spreads fastest."""
@@ -973,7 +1047,8 @@ class ResponseSession:
             return False
         # Hold an arrived building if active fire is still close by.
         if (self.crew_status in ('Arrived', 'Watered')
-                and any(a.name == self.crew_destination for a in self.assets)):
+                and any(a.name == self.crew_destination and a.id not in self.protected_assets
+                        for a in self.assets)):
             cx, cy = cell_at(self.crew_position)
             fire_coords = np.argwhere(self.sim.grid == CellState.BURNING)
             if len(fire_coords) and int(np.min(np.maximum(abs(fire_coords[:, 1] - cx), abs(fire_coords[:, 0] - cy)))) <= self.water_radius + 2:

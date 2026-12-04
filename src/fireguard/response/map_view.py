@@ -7,8 +7,8 @@ import math
 import numpy as np
 
 from fireguard.ca.grid import CellState
-from fireguard.response.roads import Point, route_length, distance_label
-from fireguard.response.planning import Forecast, ResponseSession, rank_assets
+from fireguard.response.roads import Point, route_length, distance_label, random_route_candidates
+from fireguard.response.planning import Forecast, ResponseSession, rank_assets, route_hazards
 
 
 def incident_svg(session: ResponseSession, prediction: Forecast, *, selected: str,
@@ -60,24 +60,50 @@ def incident_svg(session: ResponseSession, prediction: Forecast, *, selected: st
         dash = 'stroke-dasharray="7 5"' if closed else ''
         color = '#ef4444' if closed else '#636e7e'
         parts.append(f'<polyline data-road="{escape(road.name)}" points="{coords}" fill="none" stroke="#1e232d" stroke-width="5.5" stroke-linejoin="round" stroke-linecap="round"/><polyline points="{coords}" fill="none" stroke="{color}" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round" {dash}><title>{escape(road.name)}{" · closed" if closed else ""}</title></polyline>')
-    if route:
+    if route and not session.auto_dispatch:
         coords = ' '.join(f'{point(c)[0]},{point(c)[1]}' for c in route)
         parts.append(f'<polyline points="{coords}" fill="none" stroke="#14181f" stroke-width="8" stroke-linejoin="round" stroke-linecap="round"/><polyline points="{coords}" fill="none" stroke="#e04f4f" stroke-width="4.5" stroke-linejoin="round" stroke-linecap="round"/>')
         mx,my = point(route[len(route)//2])
         label = distance_label(route_length(route)*session.feet_per_cell)
         parts.append(f'<g data-route-distance="true"><rect x="{mx-43}" y="{my-27}" width="86" height="23" rx="5" fill="#1c212b" stroke="#e04f4f"/><text x="{mx}" y="{my-11}" text-anchor="middle" fill="#fca5a5" font-size="12" font-weight="700">{label}</text></g>')
-    for crew in session.crews:
+    random_mode = session.auto_dispatch and session.route_algorithm == 'random'
+    if random_mode:
+        blocked = route_hazards(session.sim, prediction, threshold=threshold, tight=True)
+        blocked.update(tuple(c) for c in session.scenario['nonburnable_cells'])
+        roads = session.navigation_roads()
+        for route_index, crew in enumerate(session.crews):
+            if crew.path and crew.target is not None and len(crew.path) > 1:
+                route_color = ('#38bdf8', '#facc15', '#f472b6')[route_index % 3]
+                chosen = tuple(crew.path)
+                for alt in random_route_candidates(roads, crew.position, crew.target, blocked, session.closures, count=4):
+                    if tuple(alt) == chosen:
+                        continue
+                    alt_coords = ' '.join(f'{point(c)[0]},{point(c)[1]}' for c in alt)
+                    parts.append(
+                        f'<polyline data-random-possibility="{escape(crew.id)}" points="{alt_coords}" fill="none" '
+                        f'stroke="{route_color}" stroke-width="2.5" stroke-opacity="0.55" '
+                        f'stroke-dasharray="4 6" stroke-linejoin="round" stroke-linecap="round">'
+                        f'<title>{escape(crew.id)} random route possibility</title></polyline>'
+                    )
+    for route_index,crew in enumerate(session.crews):
         if crew.path and crew.target is not None:
             coords = ' '.join(f'{point(c)[0]},{point(c)[1]}' for c in crew.path)
+            route_color = ('#38bdf8','#facc15','#f472b6')[route_index % 3]
+            halo_w = '10.5' if random_mode else '9'
+            line_w = '7' if random_mode else '5.5'
+            parts.append(f'<polyline points="{coords}" fill="none" stroke="#0b0f17" stroke-width="{halo_w}" stroke-linejoin="round" stroke-linecap="round"/>')
             parts.append(f'<polyline data-crew-route="{escape(crew.id)}" points="{coords}" fill="none" '
-                         'stroke="#94a3b8" stroke-width="3" stroke-dasharray="8 5">'
+                         f'stroke="{route_color}" stroke-width="{line_w}" stroke-opacity="0.98" stroke-linejoin="round" stroke-linecap="round">'
                          f'<title>{escape(crew.id)} route</title></polyline>')
+            tx, ty = point(crew.target)
+            parts.append(f'<circle cx="{tx}" cy="{ty}" r="7" fill="#0b0f17" stroke="{route_color}" stroke-width="2.5"/>'
+                         f'<text x="{tx}" y="{ty+3.5}" text-anchor="middle" fill="{route_color}" font-size="9" font-weight="700">{route_index+1}</text>')
     assignments = {crew.id:crew.destination for crew in session.crews}
     for split in session.split_plan():
         jx,jy = point(split.point)
         mx,my = min(jx+18,w-12),max(jy-18,48)
         details = ' | '.join(', '.join(f'{name} → {assignments[name]}' for name in group) for group in split.groups)
-        search = 'A*' if session.route_algorithm=='astar' else 'Dijkstra'
+        search = 'A*' if session.route_algorithm=='astar' else 'Random'
         parts.append(f'<g data-route-split="true" data-x="{split.point[0]}" data-y="{split.point[1]}">'
                      f'<title>{search} route split · {escape(details)}</title>'
                      f'<path d="M{jx} {jy}L{mx} {my}" stroke="#94a3b8" stroke-width="1.5"/>'
@@ -99,21 +125,14 @@ def incident_svg(session: ResponseSession, prediction: Forecast, *, selected: st
         color = '#ff5a36' if status == 'Burning' else '#64748b' if status else '#e04f4f' if active else '#cbd5e1'
         if active:
             parts.append(f'<circle cx="{x}" cy="{y}" r="20" fill="#9e1b1b" fill-opacity=".35" stroke="#e04f4f" stroke-width="2"/>')
-        parts.append(f'<g data-asset="{asset.id}" data-x="{asset.cell[0]}" data-y="{asset.cell[1]}" role="button" tabindex="0" aria-label="{escape(asset.name)}" style="cursor:{"grab" if editing else "pointer"};touch-action:none"><title>#{ranks[asset.id]} · {escape(asset.name)}{" · drag to relocate" if editing else ""}</title>')
+        parts.append(f'<g data-asset="{asset.id}" data-x="{asset.cell[0]}" data-y="{asset.cell[1]}" role="button" tabindex="0" aria-label="{escape(asset.label)}" style="cursor:{"grab" if editing else "pointer"};touch-action:none"><title>#{ranks[asset.id]} · {escape(asset.label)}{" · drag to relocate" if editing else ""}</title>')
         shape = (f'<path d="M{x-10} {y-1}L{x} {y-10}L{x+10} {y-1}V{y+9}H{x-10}Z"' if 'homes' in asset.kind else
                  f'<rect x="{x-10}" y="{y-10}" width="20" height="20" rx="3"')
         fill = '#9e1b1b' if active else color if status else '#1c212b'
         text_fill = '#ffffff' if active or status else '#f1f5f9'
-        parts.append(f'{shape} fill="{fill}" stroke="{color}" stroke-width="1.5"/><text x="{x}" y="{y+4}" text-anchor="middle" fill="{text_fill}" font-size="11" font-weight="700">{asset.id}</text>')
-        rank_num = ranks[asset.id]
-        if not status:
-            hot = asset.id in threatened_ids
-            badge_fill = '#9e1b1b' if hot else '#252b36'
-            badge_stroke = '#fca5a5' if hot else '#64748b'
-            parts.append(f'<rect x="{x+9}" y="{y-19}" width="{24 if rank_num >= 10 else 20}" height="15" rx="4" fill="{badge_fill}" stroke="{badge_stroke}" stroke-width="1"/>'
-                         f'<text x="{x+(21 if rank_num >= 10 else 19)}" y="{y-8}" text-anchor="middle" fill="#ffffff" font-size="10" font-weight="700">#{rank_num}</text>')
-        name = escape(asset.name + (f' · {status}' if status else ''))
-        parts.append(f'<text x="{x}" y="{y+24}" text-anchor="middle" fill="{color if active or status else "#e2e8f0"}" stroke="#14181f" stroke-width="3" paint-order="stroke" font-size="{12 if active else 10}" font-weight="{700 if active else 600}">{name}</text>')
+        parts.append(f'{shape} fill="{fill}" stroke="{color}" stroke-width="1.5"/><text x="{x}" y="{y+4}" text-anchor="middle" fill="{text_fill}" font-size="11" font-weight="700">{ord(asset.id)-64}</text>')
+        if status:
+            parts.append(f'<text x="{x}" y="{y+24}" text-anchor="middle" fill="{color}" font-size="10">{status}</text>')
         parts.append('</g>')
     for idx, station in enumerate(dict.fromkeys(c.station for c in session.crews)):
         x, y = point(station)
@@ -122,7 +141,7 @@ def incident_svg(session: ResponseSession, prediction: Forecast, *, selected: st
             parts.append(f'<text x="{x-14}" y="{y+26}" text-anchor="end" fill="#cbd5e1" font-size="11">Crew start</text>')
     for index,crew in enumerate(session.crews):
         cx,cy = point(crew.position)
-        color = '#ef4444' if crew.status in ('Blocked','Out of water') else '#38bdf8' if crew.status in ('Watering','Watered') else '#94a3b8'
+        color = '#f8fafc'
         marker = 'data-crew="true"' if not index else f'data-truck="{escape(crew.id)}"'
         parts.append(f'<g {marker} data-vehicle="{escape(crew.id)}" data-status="{escape(crew.status)}" '
                      f'data-water="{crew.water}" data-cx="{cx}" data-cy="{cy}">'
