@@ -599,8 +599,8 @@ class ResponseSession:
                     self.crew_step = self.motion_tick
                     # Keep autoplay alive across hose → drive → hose.
                     return True
-            self.crew_status = 'Blocked'
-            self.crew_path = None
+            self.crew_status = 'Watered' if self.crew_neighborhood() & self.watered_cells else 'Arrived'
+            self.crew_path = [self.crew_position]
             return False
         if self.crew_neighborhood() & self.watered_cells:
             self.crew_status = 'Watered'
@@ -735,12 +735,14 @@ class ResponseSession:
             ) == self.active
         }
 
+        min_wind = min(x * wx + y * wy for x, y in burning)
+
         def is_behind(p: Point) -> bool:
             if my_sneak_cells and any(f in my_sneak_cells for f in coverage[p]):
                 return False
-            if (p[0] - fc_x) * (cx - fc_x) + (p[1] - fc_y) * (cy - fc_y) < -1e-6:
-                return True
-            return self.sim.params.wind_speed > 0 and ((p[0] - fc_x) * wx + (p[1] - fc_y) * wy) < -0.25
+            if self.sim.params.wind_speed > 0:
+                return (p[0] * wx + p[1] * wy) < min_wind - 1.5
+            return (p[0] - fc_x) * (cx - fc_x) + (p[1] - fc_y) * (cy - fc_y) < -2.0
 
         def position_score(p: Point) -> tuple:
             flames = coverage[p]
@@ -936,6 +938,7 @@ class ResponseSession:
               approach_fire: bool = False) -> list[Point] | None:
         blocked = route_hazards(self.sim, prediction, threshold=threshold, tight=True)
         blocked.update(tuple(c) for c in self.scenario['nonburnable_cells'])
+        blocked.discard(cell_at(self.crew_position))
         if not approach_fire and self.route_algorithm != 'random':
             blocked |= self.unsafe_forecast_cells(prediction, blocked, threshold=threshold)
         if self.route_algorithm == 'random' and self.crew_path:
