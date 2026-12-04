@@ -139,7 +139,7 @@ def render_dashboard() -> None:
         if st.button('Data',icon=':material/table_chart:',width='stretch',disabled=pending is not None):
             session.running = False
             _data_dialog()
-    transport,strategy = st.columns([2.3,5.8],vertical_alignment='bottom')
+    transport,strategy,map_mode = st.columns([2.0,3.2,2.9],vertical_alignment='bottom')
     active_fire = bool(np.any(session.sim.grid == CellState.BURNING))
     with transport:
         with st.container(horizontal=True,gap='xsmall'):
@@ -159,6 +159,13 @@ def render_dashboard() -> None:
                              default=None if 'response_strategy' in st.session_state else 'Random firebreaks',
                              key='response_strategy',required=True,on_change=_apply_strategy,width='stretch',disabled=pending is not None,
                              help='Both modes attack active fire near priority assets. Random takes unoptimized random road routes. Optimize uses A* shortest road routes and GA firebreaks.')
+    with map_mode:
+        st.segmented_control(
+            'Map click', ['Inspect', 'Fire start', 'Crew start'],
+            key='response_map_mode', required=True, width='stretch',
+            disabled=pending is not None or session.running,
+            help='Inspect assets, or click anywhere on the map to place the fire start or move where the trucks start.',
+        )
     horizon = FORECAST_HORIZON
     if pending is not None:
         with st.spinner('Calculating firebreak layout…'):
@@ -226,7 +233,7 @@ def _draw_dashboard(session:ResponseSession,horizon:int,show:bool,threshold:floa
         if session.weather_day:
             temperature_f = session.weather_day['temperature_c']*9/5+32
             status_col.caption(f"FireCube {session.weather_day['date']} · {temperature_f:.0f} °F")
-        mode = 'Inspect'
+        mode = st.session_state.get('response_map_mode', 'Inspect')
         incident_map(incident_svg(session,prediction,selected=selected,route=route,
                                  show_forecast=show,threshold=threshold,editing=False),
                      mode=mode,nodes=list({p for r in session.mapped_roads() for p in r.points}),

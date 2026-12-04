@@ -429,7 +429,7 @@ class ResponseSession:
         x,y = cell
         if not (0 <= x < self.sim.width and 0 <= y < self.sim.height):
             raise ValueError('Fire must start on the map')
-        if cell == cell_at(self.staging):
+        if cell in {cell_at(c.station) for c in self.crews}:
             raise ValueError('Move the crew start before igniting that location')
         self.scenario['ignition_cells'] = [list(cell)]
         self.reset()
