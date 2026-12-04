@@ -15,6 +15,8 @@ Buildings show flames while burning, charred walls after rescue, and rubble afte
 
 ## What I used and why
 
+I used the **A* search algorithm** in Optimize mode to find the shortest available road route to each selected fire target. I chose A* because it uses a distance estimate to guide the search toward the target. Random mode provides a comparison by choosing connected routes without a shortest-path algorithm.
+
 | Tool | Purpose |
 |---|---|
 | Python | Simulation, routing, and response logic in one codebase. |
