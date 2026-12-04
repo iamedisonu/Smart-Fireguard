@@ -744,6 +744,11 @@ class ResponseSession:
                 return (p[0] * wx + p[1] * wy) < min_wind - 1.5
             return (p[0] - fc_x) * (cx - fc_x) + (p[1] - fc_y) * (cy - fc_y) < -2.0
 
+        travel = self.crew_travelled
+        hx, hy = ((travel[-1][0] - travel[0][0], travel[-1][1] - travel[0][1])
+                  if len(travel) >= 2 else (0.0, 0.0))
+        h_norm = math.hypot(hx, hy)
+
         def position_score(p: Point) -> tuple:
             flames = coverage[p]
             uncovered = [f for f in flames if f not in covered_by_others]
@@ -758,13 +763,20 @@ class ResponseSession:
             tier = 0 if uncovered_in_slice else (1 if uncovered else (2 if in_slice else 3))
             cover_count = len(uncovered_in_slice) if uncovered_in_slice else len(uncovered)
             lead_wind = max((f[0] * wx + f[1] * wy) for f in (uncovered or flames))
+            p_dist = math.dist(p, self.crew_position)
+            reverses = (
+                1 if (h_norm > 0.5 and p_dist > self.water_radius
+                      and ((p[0] - cx) * hx + (p[1] - cy) * hy) < -0.5 * p_dist * h_norm)
+                else 0
+            )
             return (
                 0 if sneak_uncovered else (1 if nearby_leftover else 2),
                 tier,
+                reverses,
                 crowded,
                 -round(lead_wind, 2),
                 -cover_count,
-                round(math.dist(p, self.crew_position), 2),
+                round(p_dist, 2),
                 min(math.dist(f,focus) for f in flames),
                 p,
             )

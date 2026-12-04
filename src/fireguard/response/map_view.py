@@ -7,8 +7,8 @@ import math
 import numpy as np
 
 from fireguard.ca.grid import CellState
-from fireguard.response.roads import Point, route_length, distance_label, random_route_candidates
-from fireguard.response.planning import Forecast, ResponseSession, rank_assets, route_hazards
+from fireguard.response.roads import Point, route_length, distance_label
+from fireguard.response.planning import Forecast, ResponseSession, rank_assets
 
 
 def incident_svg(session: ResponseSession, prediction: Forecast, *, selected: str,
@@ -66,34 +66,13 @@ def incident_svg(session: ResponseSession, prediction: Forecast, *, selected: st
         mx,my = point(route[len(route)//2])
         label = distance_label(route_length(route)*session.feet_per_cell)
         parts.append(f'<g data-route-distance="true"><rect x="{mx-43}" y="{my-27}" width="86" height="23" rx="5" fill="#1c212b" stroke="#e04f4f"/><text x="{mx}" y="{my-11}" text-anchor="middle" fill="#fca5a5" font-size="12" font-weight="700">{label}</text></g>')
-    random_mode = session.auto_dispatch and session.route_algorithm == 'random'
-    if random_mode:
-        blocked = route_hazards(session.sim, prediction, threshold=threshold, tight=True)
-        blocked.update(tuple(c) for c in session.scenario['nonburnable_cells'])
-        roads = session.navigation_roads()
-        for route_index, crew in enumerate(session.crews):
-            if crew.path and crew.target is not None and len(crew.path) > 1:
-                route_color = ('#38bdf8', '#facc15', '#f472b6')[route_index % 3]
-                chosen = tuple(crew.path)
-                for alt in random_route_candidates(roads, crew.position, crew.target, blocked, session.closures, count=4):
-                    if tuple(alt) == chosen:
-                        continue
-                    alt_coords = ' '.join(f'{point(c)[0]},{point(c)[1]}' for c in alt)
-                    parts.append(
-                        f'<polyline data-random-possibility="{escape(crew.id)}" points="{alt_coords}" fill="none" '
-                        f'stroke="{route_color}" stroke-width="2.5" stroke-opacity="0.55" '
-                        f'stroke-dasharray="4 6" stroke-linejoin="round" stroke-linecap="round">'
-                        f'<title>{escape(crew.id)} random route possibility</title></polyline>'
-                    )
     for route_index,crew in enumerate(session.crews):
         if crew.path and crew.target is not None:
             coords = ' '.join(f'{point(c)[0]},{point(c)[1]}' for c in crew.path)
             route_color = ('#38bdf8','#facc15','#f472b6')[route_index % 3]
-            halo_w = '10.5' if random_mode else '9'
-            line_w = '7' if random_mode else '5.5'
-            parts.append(f'<polyline points="{coords}" fill="none" stroke="#0b0f17" stroke-width="{halo_w}" stroke-linejoin="round" stroke-linecap="round"/>')
+            parts.append(f'<polyline points="{coords}" fill="none" stroke="#0b0f17" stroke-width="9" stroke-linejoin="round" stroke-linecap="round"/>')
             parts.append(f'<polyline data-crew-route="{escape(crew.id)}" points="{coords}" fill="none" '
-                         f'stroke="{route_color}" stroke-width="{line_w}" stroke-opacity="0.98" stroke-linejoin="round" stroke-linecap="round">'
+                         f'stroke="{route_color}" stroke-width="5.5" stroke-opacity="0.98" stroke-linejoin="round" stroke-linecap="round">'
                          f'<title>{escape(crew.id)} route</title></polyline>')
             tx, ty = point(crew.target)
             parts.append(f'<circle cx="{tx}" cy="{ty}" r="7" fill="#0b0f17" stroke="{route_color}" stroke-width="2.5"/>'

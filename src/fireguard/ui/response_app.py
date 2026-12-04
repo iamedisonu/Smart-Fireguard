@@ -282,7 +282,7 @@ def _why_panel(session: ResponseSession) -> None:
     """The reasoning behind each crew decision, for a live demo."""
     with st.popover('Why?', icon=':material/psychology:', help='The reasoning behind each crew decision'):
         if session.auto_dispatch and session.strategy == 'random':
-            st.caption('Random attacks active fire using a randomly chosen road path (bold line) among candidate possibilities (dotted lines), without minimizing distance.')
+            st.caption('Random attacks active fire threatening priority assets, following a randomly chosen connected road route without minimizing distance.')
         elif session.auto_dispatch:
             st.caption('Optimize attacks active fire near priority assets and uses A* '
                        'to find the shortest connected open-road route. Priority considers '
