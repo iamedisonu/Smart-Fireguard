@@ -1,6 +1,6 @@
 # Smart Fireguard
 
-An educational wildfire simulation that compares how three firefighter vehicles reach active fires and protect homes and infrastructure.
+I built Smart Fireguard to explore how three firefighter vehicles can reach active fires and protect homes and infrastructure in a simulated town.
 
 ## How it works
 
@@ -13,7 +13,7 @@ Play runs dispatch, driving, and firefighting automatically. You can change the 
 
 Buildings show flames while burning, charred walls after rescue, and rubble after destruction. The dashboard shows total asset value, destroyed value, estimated repairs, and estimated total loss. Damage stays recorded after a fire is extinguished.
 
-## What we use and why
+## What I used and why
 
 | Tool | Purpose |
 |---|---|
