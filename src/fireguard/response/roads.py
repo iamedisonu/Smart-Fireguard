@@ -1,13 +1,51 @@
 """Synthetic curved roads; drawing, closures and routing share one geometry."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 import heapq
 import math
 
 Point = tuple[float, float]
 Cell = tuple[int, int]
+
+
+@dataclass(frozen=True)
+class RouteSplit:
+    point: Point
+    groups: tuple[tuple[str,...],...]
+
+
+@dataclass
+class _RouteNode:
+    children: dict[Point,_RouteNode] = field(default_factory=dict)
+    crews: set[str] = field(default_factory=set)
+    stops: set[str] = field(default_factory=set)
+
+
+def route_splits(routes: dict[str,list[Point]]) -> list[RouteSplit]:
+    """Find future branches in co-located trucks' actual calculated road paths."""
+    roots: dict[Point,_RouteNode] = {}
+    for crew,path in routes.items():
+        if len(path)<2:
+            continue
+        node = roots.setdefault(path[0],_RouteNode())
+        node.crews.add(crew)
+        for point in path[1:]:
+            node = node.children.setdefault(point,_RouteNode())
+            node.crews.add(crew)
+        node.stops.add(crew)
+    splits = []
+    pending = list(roots.items())
+    while pending:
+        point,node = pending.pop()
+        groups = [tuple(sorted(child.crews)) for child in node.children.values()]
+        if node.stops:
+            groups.append(tuple(sorted(node.stops)))
+        if len(groups)>1:
+            splits.append(RouteSplit(point,tuple(sorted(groups))))
+        pending.extend(node.children.items())
+    return sorted(splits,key=lambda split:split.point)
 
 
 def cell_at(p: Point) -> Cell:
@@ -80,6 +118,53 @@ def demo_roads() -> tuple[Road, ...]:
     ):
         for i,corner in enumerate(corners):
             roads.append(curved_road(name,center,corner,.5 if i%2 else -.5,speed_factor=.8))
+    # Neighborhood lanes and direct shortcuts to houses and fire-line cross-streets.
+    for name,a,b,bend,speed in (
+        ('Cedar lane',(16,11),(22,16),.3,.75),
+        ('North lane',(16,11),(22,6),-.3,.75),
+        ('West lane',(16,11),(10,16),.25,.70),
+        ('Coast lane',(16,11),(10,6),-.25,.70),
+        ('Firebreak trail',(16,11),(16,22),.2,.75),
+        ('Valley shortcut',(28,11),(34,16),.3,.75),
+        ('School lane',(34,16),(39,11),-.3,.75),
+        ('Eastside path',(39,22),(34,16),.3,.70),
+        ('Waterworks lane',(39,22),(34,28),-.3,.70),
+        ('Staging shortcut',(39,22),(44,28),.25,.75),
+        ('East ridge lane',(39,22),(44,16),-.25,.70),
+        ('Homes cut-through',(28,22),(39,22),.2,.70),
+        ('Cedar express',(22,16),(34,16),0.0,.85),
+        # Outer perimeter roads so west, north, and south edges are reachable.
+        ('West perimeter',(4,6),(4,16),.3,.85),
+        ('West perimeter',(4,16),(4,28),-.3,.85),
+        ('West perimeter',(4,6),(10,6),0.0,.85),
+        ('West perimeter',(4,16),(10,16),0.0,.85),
+        ('West perimeter',(4,28),(10,28),0.0,.85),
+        ('North perimeter',(10,2),(22,2),.2,.85),
+        ('North perimeter',(22,2),(34,2),-.2,.85),
+        ('North perimeter',(10,2),(10,6),0.0,.85),
+        ('North perimeter',(22,2),(22,6),0.0,.85),
+        ('North perimeter',(34,2),(34,6),0.0,.85),
+        ('South perimeter',(10,31),(22,31),-.2,.85),
+        ('South perimeter',(22,31),(34,31),.2,.85),
+        ('South perimeter',(10,28),(10,31),0.0,.85),
+        ('South perimeter',(22,28),(22,31),0.0,.85),
+        ('South perimeter',(34,28),(34,31),0.0,.85),
+        # Cross-block paths on the west, north, and south blocks.
+        ('West upper path',(4,6),(10,16),.25,.75),
+        ('West upper path',(4,16),(10,6),-.25,.75),
+        ('West lower path',(4,16),(10,28),.25,.75),
+        ('West lower path',(4,28),(10,16),-.25,.75),
+        ('West north link',(4,6),(10,2),0.0,.75),
+        ('North cross',(10,2),(22,6),.2,.75),
+        ('North cross',(22,2),(10,6),-.2,.75),
+        ('North east cross',(22,2),(34,6),.2,.75),
+        ('North east cross',(34,2),(22,6),-.2,.75),
+        ('South cross',(10,28),(22,31),.2,.75),
+        ('South cross',(22,28),(10,31),-.2,.75),
+        ('South east cross',(22,28),(34,31),.2,.75),
+        ('South east cross',(34,28),(22,31),-.2,.75),
+    ):
+        roads.append(curved_road(name,a,b,bend,speed_factor=speed))
     return tuple(roads)
 
 
@@ -87,13 +172,18 @@ ROAD_NAMES = tuple(dict.fromkeys(r.name for r in demo_roads()))
 
 
 @lru_cache(maxsize=32)
-def with_access_roads(destinations: tuple[Cell, ...]) -> tuple[Road, ...]:
+def with_access_roads(destinations: tuple[Cell, ...], staging: Point | None = None) -> tuple[Road, ...]:
     roads = list(demo_roads())
     nodes = {p for r in roads for p in r.points}
     for i,target in enumerate(destinations):
         if target not in nodes:
             nearest = min(nodes,key=lambda p:(math.dist(p,target),p))
             roads.append(curved_road(f'Building access {i+1}',nearest,target,.25,speed_factor=.4))
+    # A selected base must remain reachable when its former building moves.
+    # Connect independently to the permanent network, not another access spur.
+    if staging is not None and not any(staging in road.points for road in roads):
+        nearest = min(nodes,key=lambda p:(math.dist(p,staging),p))
+        roads.append(curved_road('Crew access',nearest,staging,.25,speed_factor=.4))
     return tuple(roads)
 
 

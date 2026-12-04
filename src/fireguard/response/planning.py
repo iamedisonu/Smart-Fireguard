@@ -16,12 +16,15 @@ from fireguard.ga.chromosome import random_chromosome
 from fireguard.response.roads import (
     Point, Road, cell_at, demo_roads, find_route, with_access_roads, road_cells, route_length,
     search_roads, route_edges, road_graph, route_cost,
+    RouteSplit, route_splits,
 )
 from fireguard.data.firecube_weather import weather_to_ca
 
 Cell = tuple[int, int]
 # Steps of lead time a crew needs over the modeled fire to enter its forecast path.
 SAFETY_STEPS = 2
+# Only hold a truck at a building when fire is forecast to arrive within this many steps.
+IMMEDIATE_THREAT_STEPS = 12
 
 
 @dataclass(frozen=True)
@@ -36,20 +39,25 @@ class Asset:
 
 
 ASSETS = (
-    Asset('A', 'Cedar homes', '12 homes', (22, 16), 6_600_000, 36),
-    Asset('B', 'Ridge school', 'School / shelter', (34, 16), 9_200_000, 120, 1.5),
-    Asset('C', 'Eastside clinic', 'Medical facility', (34, 6), 12_500_000, 45, 2.0),
-    Asset('D', 'North substation', 'Power infrastructure', (22, 6), 4_800_000, 2, 1.7),
-    Asset('E', 'Water works', 'Water infrastructure', (34, 28), 7_400_000, 8, 1.8),
-    Asset('F', 'Coastal homes', '8 homes', (10, 28), 4_200_000, 24),
+    Asset('A', 'Cedar homes', '12 homes', (22, 16), 12_500_000, 120, 2.0),
+    Asset('G', 'Oakridge apartments', '24 homes', (16, 11), 10_800_000, 96, 1.8),
+    Asset('B', 'Ridge school', 'School / shelter', (34, 16), 9_200_000, 90, 1.5),
+    Asset('C', 'Eastside clinic', 'Medical facility', (34, 6), 8_500_000, 45, 1.8),
+    Asset('D', 'Water works', 'Water infrastructure', (34, 28), 7_400_000, 12, 1.7),
+    Asset('H', 'Valley fire station', 'Emergency hub', (28, 22), 6_800_000, 18, 1.6),
+    Asset('E', 'North substation', 'Power infrastructure', (22, 6), 6_200_000, 4, 1.4),
+    Asset('I', 'Pinecrest plaza', 'Commercial center', (39, 11), 5_900_000, 60, 1.3),
+    Asset('F', 'Westside homes', '8 homes', (10, 28), 5_100_000, 24),
+    Asset('J', 'Southwood homes', '10 homes', (22, 28), 4_500_000, 30),
+    Asset('K', 'East relay tower', 'Comms infrastructure', (44, 16), 3_800_000, 2, 1.3),
+    Asset('L', 'Northgate homes', '6 homes', (10, 6), 3_200_000, 18),
 )
 ROAD_ROWS = {'North road': 6, 'Valley road': 16, 'South road': 28}
 ROAD_COLS = {'Coast road': 10, 'Cedar road': 22, 'Ridge road': 34, 'East access': 44}
 STAGING: Cell = (44, 28)
+STATIONS: tuple[Cell, ...] = ((44, 28), (44, 16), (44, 6))
 
 
-# Fire stations for trucks 2 and 3; truck 1 uses the editable crew start.
-STATIONS: tuple[Cell, ...] = ((10, 6), (22, 28))
 MAX_CREWS = 3
 
 
@@ -68,7 +76,10 @@ class Crew:
     travelled: list[Point] = field(default_factory=list)
     travel_credit: float = 0.0
     mission_reason: str = ''
-    resume_fight: bool = False
+    spray_origin: Point | None = None
+    spray_target: Cell | None = None
+    spray_tick: int = -1
+    fresh_wet_cells: set[Cell] = field(default_factory=set)
 
 
 T = TypeVar('T')
@@ -86,22 +97,13 @@ class _ActiveCrew(Generic[T]):
         setattr(obj.crew, self.attr, value)
 
 
-@dataclass(frozen=True)
-class Hydrant:
-    id: str
-    cell: Cell
-    supply: str = 'Unverified demo supply'
-
-
-HYDRANTS = tuple(Hydrant(f'H{i+1}',cell) for i,cell in enumerate(
-    ((16,22),(28,22),(39,11),(28,11),(44,6),(22,28))))
 SCENARIOS = {
-    'Wind toward homes': {},
-    'Calm conditions': {'wind_speed': 1.5, 'moisture': 0.2, 'p_h': 0.45, 'fuel_fraction': 0.8},
-    'Dense dry fuel': {'wind_speed': 6.0, 'moisture': 0.02, 'p_h': 0.72, 'fuel_fraction': 0.98},
-    'Wind toward ocean': {'wind_direction_deg': 180.0, 'wind_speed': 8.0},
+    'Calm conditions': {},
+    'Wind toward homes': {'wind_direction_deg': 0.0, 'wind_speed': 5.5, 'moisture': 0.10, 'p_h': 0.48, 'fuel_fraction': 0.88},
+    'Dense dry fuel': {'wind_direction_deg': 0.0, 'wind_speed': 5.5, 'moisture': 0.04, 'p_h': 0.52, 'fuel_fraction': 0.94},
+    'Wind toward ocean': {'wind_direction_deg': 180.0, 'wind_speed': 6.0, 'moisture': 0.14, 'p_h': 0.44, 'fuel_fraction': 0.82},
 }
-STRATEGIES = {'No firebreaks': 'none', 'Random firebreaks': 'random', 'GA firebreaks': 'ga'}
+STRATEGIES = {'Random firebreaks': 'random', 'GA firebreaks': 'ga'}
 
 
 def road_network() -> set[Cell]:
@@ -109,17 +111,17 @@ def road_network() -> set[Cell]:
 
 
 def coastal_scenario() -> dict[str, Any]:
-    """Illustrative coast, buildings and roads, deliberately separate from Stage 7."""
+    """Illustrative town, buildings and roads, deliberately separate from Stage 7."""
     return {
         'id': 'coastal_response_demo', 'title': 'Cedar Bay',
-        'grid_w': 48, 'grid_h': 34, 'fuel_fraction': 0.92,
+        'grid_w': 48, 'grid_h': 34, 'fuel_fraction': 0.88,
         'ignition_cells': [[13, 14], [13, 15], [13, 16]],
         'priority_cells': [list(a.cell) for a in ASSETS],
         'fuel_cells': [list(a.cell) for a in ASSETS],
-        'nonburnable_cells': [[x, y] for x in range(5) for y in range(34)],
+        'nonburnable_cells': [],
         'forbidden_barrier_cells': [list(c) for c in sorted(road_network())],
-        'wind_speed': 6.0, 'wind_direction_deg': 0.0, 'p_h': 0.68,
-        'moisture': 0.08, 'burn_residence': 2, 'max_steps': 60, 'seed': 27,
+        'wind_speed': 3.0, 'wind_direction_deg': 0.0, 'p_h': 0.44,
+        'moisture': 0.16, 'burn_residence': 2, 'max_steps': 60, 'seed': 27,
     }
 
 
@@ -247,14 +249,13 @@ class ResponseSession:
     barriers: list[Cell] = field(default_factory=list)
     sim: WildfireCA = field(init=False)
     ga_fitness: float | None = None
-    strategy: str = 'none'
-    budget: int = 8
+    strategy: str = 'random'
+    budget: int = 12
     running: bool = False
     revision: int = 0
-    scenario_name: str = 'Wind toward homes'
+    scenario_name: str = 'Calm conditions'
     comparison: list[dict[str, Any]] = field(default_factory=list)
     last_tick_at: float = 0.0
-    hydrants: tuple[Hydrant, ...] = HYDRANTS
     fleet_size: int = 1
     crews: list[Crew] = field(default_factory=list)
     active: int = 0
@@ -266,9 +267,7 @@ class ResponseSession:
     water_radius: int = 3
     # Saturated moisture → p_m = 0 in the CA, so wet cells cannot re-ignite.
     water_moisture: float = 1.0
-    # Outer soak ring (radius + soak_extra) slows flanking without full extinguish.
-    soak_extra: int = 1
-    soak_moisture: float = 0.75
+
     extinguished: int = 0
     vehicle_feet_per_step: float = 800.0
     route_algorithm: str = 'astar'
@@ -276,14 +275,16 @@ class ResponseSession:
     route_threshold: float = .5
     navigation_horizon: int = 16
     navigation_samples: int = 6
-    # One unit is one hose pulse; the truck refills to full at a hydrant.
-    tank_capacity: int = 16
-    refill_level: int = 3
+    # One unit is one hose pulse; each truck carries its own water tank.
+    tank_capacity: int = 64
     auto_dispatch: bool = False
     protected_assets: set[str] = field(default_factory=set)
     weather_day: dict[str, Any] | None = None
     last_ga: Any = field(default=None, repr=False)
     decisions: list[str] = field(default_factory=list)
+    fire_advance_ft: float | None = None
+    fire_growth_acres: float | None = None
+    _fire_reached: np.ndarray = field(init=False,repr=False)
     _forecast_key: tuple | None = field(default=None,init=False,repr=False)
     _forecast_value: Forecast | None = field(default=None,init=False,repr=False)
 
@@ -297,10 +298,12 @@ class ResponseSession:
     crew_travel_credit = _ActiveCrew[float]()
     water = _ActiveCrew[int]()
     mission_reason = _ActiveCrew[str]()
-    resume_fight = _ActiveCrew[bool]()
 
     def __post_init__(self) -> None:
         self.sim = simulation_from_scenario(self.scenario)
+        if not self.barriers and self.strategy == 'random':
+            self.barriers, self.ga_fitness = self._strategy_layout('random', self.budget)
+            self.sim = simulation_from_scenario(self.scenario, barrier_cells=self.barriers)
         self.reset_crew()
 
     @property
@@ -319,10 +322,11 @@ class ResponseSession:
                            ('wind_speed', wind_speed), ('moisture', moisture)):
             if value is not None:
                 self.scenario[key] = float(value)
-        self.sim = simulation_from_scenario(self.scenario)
-        self.barriers = []
+        self.strategy = 'random'
         self.ga_fitness = None
-        self.strategy = 'none'
+        self.sim = simulation_from_scenario(self.scenario)
+        self.barriers, _ = self._strategy_layout('random', self.budget)
+        self.sim = simulation_from_scenario(self.scenario, barrier_cells=self.barriers)
         self.running = False
         self.comparison = []
         self.revision += 1
@@ -336,18 +340,57 @@ class ResponseSession:
         self.reset_crew()
 
     def reset_crew(self) -> None:
-        nodes = {p for road in self.mapped_roads() for p in road.points}
-        def snap(cell: Cell) -> Point:
-            return min(nodes, key=lambda p: math.dist(p, cell))
-        stations = [self.staging] + [snap(s) for s in STATIONS]
-        self.crews = [Crew(f'Truck {i+1}', st, st, self.tank_capacity)
-                      for i, st in enumerate(stations[:self.fleet_size])]
+        self.auto_dispatch = False
+        stations = (self.staging, (44, 16), (44, 6)) if self.staging == STAGING else (self.staging,) * self.fleet_size
+        self.crews = [
+            Crew(f'Truck {i+1}', stations[i % len(stations)], stations[i % len(stations)], self.tank_capacity)
+            for i in range(self.fleet_size)
+        ]
         self.active = 0
         self.motion_tick = 0
         self.watered_cells = set()
         self.extinguished = 0
         self.protected_assets = set()
         self.decisions = []
+        self.fire_advance_ft = None
+        self.fire_growth_acres = None
+        self._fire_reached = np.isin(self.sim.grid,(CellState.BURNING,CellState.BURNED))
+
+    @property
+    def wind_mph(self) -> float:
+        """Convert the wind term's m/s input to US display units."""
+        return float(self.sim.params.wind_speed)*2.2369362920544
+
+    def _fire_extent(self) -> float:
+        y,x = np.nonzero(self._fire_reached)
+        if not len(x):
+            return 0.0
+        if self.sim.params.wind_speed == 0:
+            origin = np.asarray(self.scenario['ignition_cells'],dtype=float).mean(axis=0)
+            return float(np.hypot(x-origin[0],y-origin[1]).max())
+        angle = math.radians(self.sim.params.wind_direction_deg)
+        return float((x*math.cos(angle)+y*math.sin(angle)).max())
+
+    def refresh_routes(self, prediction: Forecast, *, threshold: float = .5) -> None:
+        """Revalidate every crew against current roads without advancing time."""
+        selected = self.active
+        try:
+            for self.active in range(len(self.crews)):
+                self.update_crew(prediction,threshold=threshold)
+        finally:
+            self.active = selected
+
+    def split_plan(self) -> list[RouteSplit]:
+        """Upcoming splits in actual, open routes of trucks still traveling together."""
+        paths: dict[str,list[Point]] = {}
+        for crew in self.crews:
+            if crew.path and len(crew.path)>1:
+                try:
+                    route_edges(self.mapped_roads(),crew.path,self.closures)
+                except ValueError:
+                    continue
+                paths[crew.id] = crew.path
+        return route_splits(paths)
 
     def get_forecast(self, *, horizon: int = 16, samples: int = 6) -> Forecast:
         key = (self.revision,self.sim.step_index,self.motion_tick,horizon,samples)
@@ -357,16 +400,16 @@ class ResponseSession:
         return self._forecast_value
 
     def mapped_roads(self) -> tuple[Road, ...]:
-        return with_access_roads(tuple(a.cell for a in self.assets))
+        return with_access_roads(tuple(a.cell for a in self.assets), self.staging)
 
     def move_asset(self, asset_id: str, cell: Cell) -> None:
         """Relocating synthetic infrastructure starts a fresh, coherent scenario."""
         if not any(a.id == asset_id for a in self.assets):
             raise ValueError('Unknown building')
         x,y = cell
-        occupied = {a.cell for a in self.assets if a.id != asset_id} | {h.cell for h in self.hydrants} | {cell_at(self.staging)}
-        if not (5 <= x < self.sim.width and 0 <= y < self.sim.height):
-            raise ValueError('Buildings must stay on land')
+        occupied = {a.cell for a in self.assets if a.id != asset_id} | {cell_at(self.staging)}
+        if not (0 <= x < self.sim.width and 0 <= y < self.sim.height):
+            raise ValueError('Buildings must stay on the map')
         if cell in occupied or list(cell) in self.scenario['ignition_cells']:
             raise ValueError('That location is occupied')
         self.assets = tuple(replace(a,cell=cell) if a.id == asset_id else a for a in self.assets)
@@ -378,8 +421,8 @@ class ResponseSession:
 
     def place_fire(self, cell: Cell) -> None:
         x,y = cell
-        if not (5 <= x < self.sim.width and 0 <= y < self.sim.height):
-            raise ValueError('Fire must start on land')
+        if not (0 <= x < self.sim.width and 0 <= y < self.sim.height):
+            raise ValueError('Fire must start on the map')
         if cell == cell_at(self.staging):
             raise ValueError('Move the crew start before igniting that location')
         self.scenario['ignition_cells'] = [list(cell)]
@@ -387,14 +430,16 @@ class ResponseSession:
 
     def place_staging(self, cell: Cell) -> None:
         x,y = cell
-        if not (5 <= x < self.sim.width and 0 <= y < self.sim.height):
-            raise ValueError('Crew start must stay on land')
+        if not (0 <= x < self.sim.width and 0 <= y < self.sim.height):
+            raise ValueError('Crew start must stay on the map')
         nodes = {p for road in self.mapped_roads() for p in road.points}
         origin = min(nodes,key=lambda p:math.dist(p,cell))
         origin_cell = cell_at(origin)
         if any(max(abs(origin_cell[0]-ix),abs(origin_cell[1]-iy))<=1 for ix,iy in self.scenario['ignition_cells']):
             raise ValueError('Crew start is too close to the initial fire')
         self.staging = origin
+        self.roads = road_cells(self.mapped_roads())
+        self.scenario['forbidden_barrier_cells'] = [list(c) for c in sorted(self.roads)]
         self.reset()
 
     def _fighting_fire(self) -> bool:
@@ -414,18 +459,9 @@ class ResponseSession:
         self.crew_status = 'Moving' if path and len(path)>1 else 'Arrived' if path else 'Blocked'
         self.crew_step = self.motion_tick
         if self.crew_status == 'Arrived':
-            self._on_arrival()
             self._refresh_watering_status(prediction, threshold=threshold)
             if self.crew_status == 'Watering':
                 self.apply_watering()
-
-    def _on_arrival(self) -> None:
-        """Hydrants refill the tank; a threatened building is pre-wet so it cannot ignite."""
-        if self.crew_destination.endswith('hydrant'):
-            self.water = self.tank_capacity
-            self._explain(f'Tank refilled at {self.crew_destination}')
-        elif any(a.name == self.crew_destination for a in self.assets) and not self.fire_in_reach():
-            self.prewet()
 
     def update_crew(self, prediction: Forecast, *, threshold: float = .5) -> None:
         """Revalidate current roads; consume movement only once per model tick."""
@@ -442,6 +478,17 @@ class ResponseSession:
                 self._refresh_watering_status(prediction,threshold=threshold)
             return
         fighting = self._fighting_fire()
+        if (not fighting and self.crew_status in ('Arrived', 'Watering', 'Watered')
+                and cell_at(self.crew_position) == cell_at(self.crew_target)):
+            self.crew_path = [self.crew_position]
+            if self.fire_in_reach():
+                self.crew_travel_credit = 0.0
+                self.crew_status = 'Watering'
+                if elapsed:
+                    self.apply_watering()
+            elif elapsed:
+                self._refresh_watering_status(prediction, threshold=threshold)
+            return
         path = self.route(self.crew_target,prediction,threshold=threshold,approach_fire=fighting)
         if not path and fighting:
             approach = self.fire_approach_target(prediction,threshold=threshold)
@@ -479,9 +526,9 @@ class ResponseSession:
             if elapsed:
                 self.apply_watering()
             return
-        self.crew_status = 'Arrived' if len(path)==1 else 'Rerouted' if changed else 'Moving'
+        rerouted = changed or (not elapsed and self.crew_status == 'Rerouted')
+        self.crew_status = 'Arrived' if len(path)==1 else 'Rerouted' if rerouted else 'Moving'
         if self.crew_status == 'Arrived' and elapsed:
-            self._on_arrival()
             self._refresh_watering_status(prediction,threshold=threshold)
             if self.crew_status == 'Watering':
                 self.apply_watering()
@@ -536,72 +583,36 @@ class ResponseSession:
         return False
 
     def apply_watering(self) -> int:
-        """Cool the local patch: saturate moisture and put out reachable flame.
-
-        Hose core (``water_radius``): moisture → 1.0 (CA ``p_m = 0``, so these
-        cells cannot re-ignite) and any BURNING cell becomes wet FUEL.
-        Outer soak ring: raise moisture toward ``soak_moisture`` to slow flanks.
-        Returns how many burning cells were extinguished this pulse.
-        """
+        """Spend one pulse only on currently burning cells within hose reach."""
         if self.crew_status not in ('Arrived', 'Watering', 'Watered'):
             return 0
-        if not self.fire_in_reach() and self.crew_status != 'Watering':
+        flames = {cell for cell in self.crew_neighborhood()
+                  if self.sim.grid[cell[1],cell[0]] == CellState.BURNING}
+        if not flames:
+            if self.crew_status == 'Watering':
+                self.crew_status = 'Watered' if self.crew_neighborhood() & self.watered_cells else 'Arrived'
             return 0
         if self.water <= 0:
             self.crew_status = 'Out of water'
             return 0
-        if not self.fire_in_reach(radius=self.water_radius + self.soak_extra + 1):
-            return 0  # no flame close enough to matter: keep the water
-        put_out = self._spray()
-        # Mark watering whenever this pulse touched the fire zone (even if the
-        # last nearby flame was just put out — chase logic runs afterward).
-        if put_out or self.fire_in_reach() or self.watered_cells:
-            self.crew_status = 'Watering'
-        return put_out
-
-    def prewet(self) -> bool:
-        """Soak the ground around a building ahead of the fire (one pulse)."""
-        if self.water <= 0:
-            self.crew_status = 'Out of water'
-            return False
-        self._spray()
-        core = self.crew_neighborhood()
-        self.protected_assets |= {a.id for a in self.assets if a.cell in core}
-        self.crew_status = 'Watered'
-        return True
-
-    def _spray(self) -> int:
-        """One hose pulse at the crew position; uses one unit of water."""
-        put_out = 0
-        changed = False
-        grid = self.sim.grid
-        moist = self.sim.moisture_map
-        level = float(np.clip(self.water_moisture, 0.0, 1.0))
-        soak = float(np.clip(self.soak_moisture, 0.0, 1.0))
-        core = self.crew_neighborhood()
-        outer = self.crew_neighborhood(radius=self.water_radius + max(0, self.soak_extra))
-        for x, y in outer - core:
-            state = int(grid[y, x])
-            if state in (CellState.EMPTY, CellState.BARRIER):
-                continue
-            changed |= float(moist[y,x]) < soak
-            moist[y, x] = max(float(moist[y, x]), soak)
-        for x, y in core:
-            state = int(grid[y, x])
-            if state == CellState.EMPTY or state == CellState.BARRIER:
-                continue
-            changed |= float(moist[y,x]) < level or (x,y) not in self.watered_cells
-            moist[y, x] = max(float(moist[y, x]), level)
-            self.watered_cells.add((x, y))
-            if state == CellState.BURNING:
-                grid[y, x] = CellState.FUEL
-                self.sim._burn_age[y, x] = 0
-                put_out += 1
-        self.extinguished += put_out
+        crew = self.crew
+        if crew.spray_origin != crew.position:
+            crew.fresh_wet_cells.clear()
+        crew.fresh_wet_cells.update(flames - self.watered_cells)
+        for x,y in flames:
+            self.sim.grid[y,x] = CellState.FUEL
+            self.sim._burn_age[y,x] = 0
+            self.sim.moisture_map[y,x] = self.water_moisture
+        self.watered_cells.update(flames)
+        self.protected_assets.update(a.id for a in self.assets if a.cell in flames)
+        self.extinguished += len(flames)
         self.water -= 1
-        if changed or put_out:
-            self.revision += 1
-        return put_out
+        crew.spray_origin = crew.position
+        crew.spray_target = min(flames,key=lambda c:(math.dist(c,crew.position),c))
+        crew.spray_tick = self.motion_tick
+        self.crew_status = 'Watering' if self.water else 'Out of water'
+        self.revision += 1
+        return len(flames)
 
     def fire_approach_target(self, prediction: Forecast, *, threshold: float = .5,
                              toward: Cell | None = None) -> tuple[Point,str] | None:
@@ -613,7 +624,18 @@ class ResponseSession:
         burning = {(int(x),int(y)) for y,x in np.argwhere(self.sim.grid==CellState.BURNING)}
         if not burning:
             return None
-        # Other trucks already on the fire: work a different stretch of it.
+        # Focus on the active advancing front (burning cells bordering unburned fuel),
+        # so trucks intercept live fire instead of arriving at burned-out ash.
+        grid = self.sim.grid
+        front = {
+            (x, y) for x, y in burning
+            if any(
+                0 <= x + dx < self.sim.width and 0 <= y + dy < self.sim.height
+                and int(grid[y + dy, x + dx]) == CellState.FUEL
+                for dx in (-1, 0, 1) for dy in (-1, 0, 1)
+            )
+        } or burning
+        # Other trucks already on the fire: split into teams on different stretches.
         others = [cell_at(c.target) for i, c in enumerate(self.crews)
                   if i != self.active and c.target is not None and c.destination == 'Active fire']
         spacing = 2 * self.water_radius + 1
@@ -627,13 +649,13 @@ class ResponseSession:
         candidates = []
         for node,cost in result.costs.items():
             cx,cy = cell_at(node)
-            covered = [(x,y) for x,y in burning if max(abs(cx-x),abs(cy-y))<=self.water_radius]
+            covered = [(x,y) for x,y in front if max(abs(cx-x),abs(cy-y))<=self.water_radius]
             if not covered:
                 continue
             # With a target, attack the flames closest to it (the side the fire is heading).
             danger = 0.0 if toward is None else min(max(abs(x-toward[0]),abs(y-toward[1])) for x,y in covered)
             crowded = sum(max(abs(cx-ox),abs(cy-oy)) < spacing for ox,oy in others)
-            candidates.append((cost/per_step + .5*danger + 4*crowded, -len(covered), node))
+            candidates.append((cost/per_step + 0.8*danger + 3.5*crowded, -len(covered), node))
         return (min(candidates)[2],'Active fire') if candidates else None
 
     def set_scenario(self, name: str) -> None:
@@ -665,11 +687,23 @@ class ResponseSession:
         if ticks<1:
             raise ValueError('ticks must be positive')
         for _ in range(ticks):
+            previous_tick = self.motion_tick
+            self._fire_reached |= np.isin(self.sim.grid,(CellState.BURNING,CellState.BURNED))
+            previous_extent = self._fire_extent()
+            for crew in self.crews:
+                crew.spray_origin = None
+                crew.spray_target = None
+                crew.spray_tick = -1
+                crew.fresh_wet_cells.clear()
             for self.active in range(len(self.crews)):
                 self.crew_travelled = []
                 if self.crew_status in ('Arrived','Watering'):
                     self.apply_watering()
             self.sim.run_until_extinguished(max_steps=1)
+            new_fire = (self.sim.grid==CellState.BURNING) & ~self._fire_reached
+            self.fire_growth_acres = float(new_fire.sum())*self.feet_per_cell**2/43560
+            self._fire_reached |= np.isin(self.sim.grid,(CellState.BURNING,CellState.BURNED))
+            self.fire_advance_ft = max(0.0,self._fire_extent()-previous_extent)*self.feet_per_cell
             self.motion_tick += 1
             prediction: Forecast | None = None
             for self.active in range(len(self.crews)):
@@ -682,14 +716,31 @@ class ResponseSession:
                     self.update_crew(prediction,threshold=self.route_threshold)
                     if self.auto_dispatch:
                         self.auto_step(prediction,threshold=self.route_threshold)
-                    else:
-                        self._keep_fighting(prediction,threshold=self.route_threshold)
             self.active = 0
-            if not np.any(self.sim.grid==CellState.BURNING) and not self.fleet_busy():
+            for crew in self.crews:
+                if crew.spray_tick == previous_tick:
+                    crew.spray_tick = self.motion_tick
+            if not np.any(self.sim.grid==CellState.BURNING):
                 self.running = False
 
     def fleet_busy(self) -> bool:
         return any(c.status in ('Moving', 'Rerouted', 'Watering') for c in self.crews)
+
+    def start_response(self) -> None:
+        """Start coordinated dispatch and playback without advancing model time."""
+        self.auto_dispatch = True
+        self.running = bool(np.any(self.sim.grid == CellState.BURNING)) or self.fleet_busy()
+        if not self.running:
+            return
+        prediction = self.get_forecast(horizon=self.navigation_horizon,
+                                       samples=self.navigation_samples)
+        selected = self.active
+        try:
+            for self.active in range(len(self.crews)):
+                self.auto_step(prediction, threshold=self.route_threshold)
+        finally:
+            self.active = selected
+        self.last_tick_at = time.monotonic()
 
     def toggle_playback(self) -> None:
         active = bool(np.any(self.sim.grid == CellState.BURNING)) or self.fleet_busy()
@@ -700,7 +751,7 @@ class ResponseSession:
         """A control interaction must not count as another animation tick."""
         current = time.monotonic() if now is None else now
         # Vehicle pace must not silently accelerate the fire's playback clock.
-        interval = 1.0
+        interval = 0.55
         if not self.running or current - self.last_tick_at < interval:
             return False
         self.advance()
@@ -716,11 +767,12 @@ class ResponseSession:
         if strategy == 'none':
             return [], None
         if strategy == 'random':
+            legend_ban = [[x, y] for x in range(30) for y in range(3)]
             forbidden = (self.scenario['ignition_cells'] + self.scenario['nonburnable_cells']
-                         + self.scenario['forbidden_barrier_cells'])
+                         + self.scenario['forbidden_barrier_cells'] + legend_ban)
             return random_chromosome(self.sim.width, self.sim.height, k,
                                      np.random.default_rng(11), forbidden=forbidden, size=k), None
-        config = ga_config or GAConfig(pop_size=8, generations=6)
+        config = ga_config or GAConfig(pop_size=6, generations=4, steps=18)
         config = replace(config, k=k, ca_seed=int(self.scenario['seed']), priority_weight=2.0)
         result = evolve(self.scenario, seed=7, config=config,
                         priority_cells=[a.cell for a in self.assets])
@@ -800,34 +852,18 @@ class ResponseSession:
         blocked.update(tuple(c) for c in self.scenario['nonburnable_cells'])
         return blocked | self.unsafe_forecast_cells(prediction, blocked, threshold=threshold)
 
-    def best_hydrant(self, prediction: Forecast, *, threshold: float = .5,
-                     then: Point | None = None) -> tuple[Hydrant, float] | None:
-        """Hydrant with the least drive there plus the drive on to the next job."""
-        roads, blocked = self.mapped_roads(), self._safe_blocked(prediction, threshold)
-        def costs(start: Point) -> dict[Point, float]:
-            return search_roads(roads, start, blocked, self.closures, algorithm='dijkstra',
-                                metric=self.route_metric).costs
-        there = costs(self.crew_position)
-        onward = costs(then) if then is not None else {}
-        options = [(there[h.cell] + (onward.get(h.cell, math.inf) if then is not None else 0), h.id, h)
-                   for h in self.hydrants if h.cell in there]
-        options = [o for o in options if math.isfinite(o[0])] or [
-            (there[h.cell], h.id, h) for h in self.hydrants if h.cell in there]
-        if not options:
-            return None
-        cost, _, hydrant = min(options)
-        return hydrant, cost
-
     def plan_mission(self, prediction: Forecast, *, threshold: float = .5
                      ) -> tuple[Point, str, str] | None:
         """Choose the crew's next job and say why.
 
-        1. Refill at the best hydrant when the tank is low.
-        2. Defend the threatened building with the most value at risk
-           (probability x urgency x consequence, see rank_assets), lightly
-           favouring closer ones, if the crew can get there before the fire.
-        3. Otherwise attack the flames heading toward the most valuable building.
+        1. Send the closest truck to hit the active fire head while it is small.
+        2. Defend buildings in the fire's immediate path (arriving within
+           ``IMMEDIATE_THREAT_STEPS``) by value at risk, if reachable first.
+        3. Otherwise attack the active fire front heading toward threatened
+           buildings instead of idling at distant, unthreatened structures.
         """
+        if self.water <= 0:
+            return None
         per_step = self.vehicle_feet_per_step / self.feet_per_cell
         roads = self.mapped_roads()
         claimed = {c.destination for i, c in enumerate(self.crews)
@@ -837,40 +873,58 @@ class ResponseSession:
                       and r.asset.name not in claimed]
         burning = bool(np.any(self.sim.grid == CellState.BURNING))
         top = threatened[0] if threatened else None
-        if self.water <= self.refill_level:
-            onward: Point | None = top.asset.cell if top else None
-            best = self.best_hydrant(prediction, threshold=threshold, then=onward)
-            if best is not None:
-                hydrant, cost = best
-                return (hydrant.cell, f'{hydrant.id} hydrant',
-                        f'Tank low ({self.water}/{self.tank_capacity}): refilling at {hydrant.id}, '
-                        f'the hydrant with the shortest drive there and on to the next job')
+        if self.strategy == 'random':
+            if burning and len(self.crews) > 1 and self._initial_attack_truck():
+                approach = self.fire_approach_target(prediction, threshold=threshold, toward=None)
+                if approach is not None:
+                    return (approach[0], approach[1],
+                            'Random baseline: heading to active fire without priority targeting')
+            candidates = [
+                a for a in self.assets
+                if a.id not in self.protected_assets and a.name not in claimed
+                and int(self.sim.grid[a.cell[1], a.cell[0]]) not in (CellState.BURNING, CellState.BURNED)
+            ]
+            rng = np.random.default_rng([int(self.scenario['seed']), self.motion_tick, self.active, 99])
+            for idx in rng.permutation(len(candidates)):
+                asset = candidates[int(idx)]
+                path = self.route(asset.cell, prediction, threshold=threshold)
+                if path:
+                    eta = route_cost(roads, path, metric='travel') / per_step
+                    return (asset.cell, asset.name,
+                            f'Random baseline: dispatched to {asset.name} (${asset.value/1e6:.1f}M) without priority ranking; crew there in {eta:.0f} steps')
+            if burning:
+                approach = self.fire_approach_target(prediction, threshold=threshold, toward=None)
+                if approach is not None:
+                    return approach[0], approach[1], 'Random baseline: heading to nearest open fire edge'
+            return None
         if burning and len(self.crews) > 1 and self._initial_attack_truck():
-            approach = self.fire_approach_target(prediction, threshold=threshold, toward=self.fire_head())
+            toward = top.asset.cell if top else self.fire_head()
+            approach = self.fire_approach_target(prediction, threshold=threshold, toward=toward)
             if approach is not None:
                 return (approach[0], approach[1],
-                        'Initial attack: the truck closest to the fire hits it while it is small; '
-                        'the other trucks defend buildings')
-        options = []
-        for risk in threatened:
-            path = self.route(risk.asset.cell, prediction, threshold=threshold)
-            if path:
-                eta = route_cost(roads, path, metric='travel') / per_step
-                options.append((risk.score / (1 + eta / prediction.horizon), risk, eta))
-        if options:
-            _, risk, eta = max(options, key=lambda o: (o[0], -o[2]))
-            fire_eta = f', fire in about {risk.arrival:.0f}' if risk.arrival is not None else ''
-            steps = 'step' if round(eta) == 1 else 'steps'
-            return (risk.asset.cell, risk.asset.name,
-                    f'Defending {risk.asset.name}: ${risk.asset.value/1e6:.1f}M, '
-                    f'{round(risk.probability*prediction.samples)}/{prediction.samples} model runs reach it; '
-                    f'crew there in {eta:.0f} {steps}{fire_eta}')
+                        'Initial attack: intercepting the fire on the side nearest the highest-priority threatened asset')
+        imminent = [r for r in threatened if r.arrival is not None and r.arrival <= IMMEDIATE_THREAT_STEPS]
+        for pool in (imminent, threatened if not burning else ()):
+            options = []
+            for risk in pool:
+                path = self.route(risk.asset.cell, prediction, threshold=threshold)
+                if path:
+                    eta = route_cost(roads, path, metric='travel') / per_step
+                    options.append((risk.score / (1 + eta / 6.0), risk, eta))
+            if options:
+                _, risk, eta = max(options, key=lambda o: (o[0], -o[2]))
+                fire_eta = f', fire in about {risk.arrival:.0f}' if risk.arrival is not None else ''
+                steps = 'step' if round(eta) == 1 else 'steps'
+                return (risk.asset.cell, risk.asset.name,
+                        f'Defending {risk.asset.name}: ${risk.asset.value/1e6:.1f}M, '
+                        f'{round(risk.probability*prediction.samples)}/{prediction.samples} model runs reach it; '
+                        f'crew there in {eta:.0f} {steps}{fire_eta}')
         if burning:
             approach = self.fire_approach_target(prediction, threshold=threshold,
                                                  toward=top.asset.cell if top else self.fire_head())
             if approach is not None:
-                why = (f'Attacking toward {top.asset.name}: no building can be reached before the fire, '
-                       f'so hit the flames heading for it' if top else
+                why = (f'Attacking toward {top.asset.name}: hitting the active fire front heading for it'
+                       if top else
                        'Attacking the fire head: buildings are safe, so hit the downwind edge where it spreads fastest')
                 return approach[0], approach[1], why
         return None
@@ -893,24 +947,8 @@ class ResponseSession:
         def gap(c: Crew) -> float:
             x, y = cell_at(c.position)
             return float(np.min(np.maximum(abs(fire[:, 1] - x), abs(fire[:, 0] - y))))
-        free = [i for i, c in enumerate(self.crews) if not c.destination.endswith('hydrant')]
+        free = [i for i, c in enumerate(self.crews) if c.water > 0]
         return bool(free) and min(free, key=lambda i: gap(self.crews[i])) == self.active
-
-    def _keep_fighting(self, prediction: Forecast, *, threshold: float = .5) -> None:
-        """A manual Fight fire job refills at the best hydrant when empty, then returns."""
-        if self._fighting_fire() and self.water <= 0:
-            best = self.best_hydrant(prediction, threshold=threshold, then=self.crew_position)
-            if best is not None:
-                self.send_crew(best[0].cell, f'{best[0].id} hydrant', prediction, threshold=threshold)
-                self.resume_fight = True
-                self._explain(f'Out of water: refilling at {best[0].id}, then back to the fire')
-        elif (self.resume_fight and self.crew_destination.endswith('hydrant')
-              and self.crew_status == 'Arrived' and self.water == self.tank_capacity):
-            self.resume_fight = False
-            approach = self.fire_approach_target(prediction, threshold=threshold)
-            if approach is not None:
-                self.send_crew(approach[0], approach[1], prediction, threshold=threshold)
-                self._explain('Tank full: back to the nearest flames')
 
     def _explain(self, reason: str) -> None:
         """Current reason, plus a short step-stamped log for the live demo."""
@@ -922,15 +960,24 @@ class ResponseSession:
 
     def auto_step(self, prediction: Forecast, *, threshold: float = .5) -> bool:
         """Give an idle crew its next job. Returns True when a new job started."""
-        idle = self.crew_status in ('At staging', 'Arrived', 'Watered', 'Blocked', 'Out of water')
-        low = self.water <= self.refill_level and not self.crew_destination.endswith('hydrant')
+        if self.water <= 0:
+            self.crew_status = 'Out of water'
+            return False
+        idle = self.crew_status in ('At staging', 'Arrived', 'Watered', 'Blocked')
         # A building already burning is no longer worth driving to.
         lost = self.crew_status in ('Moving', 'Rerouted') and any(
             a.name == self.crew_destination
             and int(self.sim.grid[a.cell[1], a.cell[0]]) in (CellState.BURNING, CellState.BURNED)
             for a in self.assets)
-        if not (idle or low or lost):
+        if not (idle or lost):
             return False
+        # Hold an arrived building if active fire is still close by.
+        if (self.crew_status in ('Arrived', 'Watered')
+                and any(a.name == self.crew_destination for a in self.assets)):
+            cx, cy = cell_at(self.crew_position)
+            fire_coords = np.argwhere(self.sim.grid == CellState.BURNING)
+            if len(fire_coords) and int(np.min(np.maximum(abs(fire_coords[:, 1] - cx), abs(fire_coords[:, 0] - cy)))) <= self.water_radius + 2:
+                return False
         mission = self.plan_mission(prediction, threshold=threshold)
         if mission is None:
             if self.crew_status in ('Arrived', 'Watered') and not np.any(self.sim.grid == CellState.BURNING):
@@ -955,14 +1002,14 @@ class ResponseSession:
             return {'Burned (%)': round(r.burned_fraction*100, 1),
                     'Buildings burned (%)': round(r.priority_hit_fraction*100, 1),
                     'Fitness (lower is better)': round(r.fitness, 3)}
-        rows = [{'Layout': 'No firebreaks', **score([])}]
+        random_cells, _ = self._strategy_layout('random', self.budget)
+        rows = [{'Layout': 'Random firebreaks', **score(random_cells)}]
         label = {'none': 'No firebreaks', 'random': 'Random firebreaks', 'ga': 'GA firebreaks'}[self.strategy]
-        if self.strategy != 'none':
+        if self.strategy not in ('none', 'random'):
             rows.append({'Layout': label, **score(list(self.barriers))})
         n = len(self.barriers)
         summary = {
-            'none': 'Baseline: no firebreaks. The fire spreads only by wind, fuel and moisture. '
-                    'This is what the other two plans must beat.',
+            'none': 'No firebreaks placed.',
             'random': f'Control group: {n} firebreak cells dropped at random, with the same budget as the GA. '
                       'No reasoning is involved, so it shows whether the GA\'s choices really matter.',
             'ga': '',

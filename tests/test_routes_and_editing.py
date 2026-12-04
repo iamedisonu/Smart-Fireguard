@@ -13,6 +13,42 @@ def clear_prediction(session):
     return Forecast(np.zeros(session.sim.grid.shape),np.full(session.sim.grid.shape,np.nan),16,6)
 
 
+def test_moving_building_preserves_access_to_selected_shared_crew_start():
+    from fireguard.response.roads import road_graph, road_cells
+
+    session = ResponseSession(fleet_size=3)
+    session.move_asset('E', (40,23))
+    session.place_staging((40,23))
+    selected_start = session.staging
+    session.move_asset('E', (42,24))
+
+    assert session.staging == selected_start
+    assert selected_start in road_graph(session.mapped_roads())
+    assert road_cells(session.mapped_roads()) <= session.roads
+    assert session.roads <= {tuple(c) for c in session.scenario['forbidden_barrier_cells']}
+    assert all(c.position == selected_start == c.station for c in session.crews)
+    prediction = clear_prediction(session)
+    assert session.route((44,28), prediction)
+    session.start_response()
+    assert all(c.destination and c.path for c in session.crews)
+
+
+def test_paused_redraw_keeps_rerouted_status_until_the_truck_moves():
+    session = ResponseSession()
+    prediction = clear_prediction(session)
+    session.send_crew((34,28),'Water works',prediction)
+    session.closures = {'South road'}
+    session.refresh_routes(prediction)
+    assert session.crew_status == 'Rerouted'
+    before = (session.crew_position,session.water,session.crew_path.copy())
+    for _ in range(3):
+        session.refresh_routes(prediction)
+        assert session.crew_status == 'Rerouted'
+        assert (session.crew_position,session.water,session.crew_path) == before
+    session.advance()
+    assert session.crew_position != before[0]
+
+
 def test_weighted_route_uses_distance_not_sample_count_and_closures_remove_edges():
     roads = (Road('Direct',((0,0),(1,0),(2,0))),
              Road('Detour',((0,0),(1,3),(2,0))))
@@ -63,14 +99,10 @@ def test_crew_moves_only_on_tick_and_reroutes_without_teleporting():
     assert session.crew_position == location
 
 
-def test_hydrants_are_connected_and_supply_is_never_claimed_verified():
-    session = ResponseSession()
-    session.sim.grid[session.sim.grid == CellState.BURNING] = CellState.EMPTY
-    pred = clear_prediction(session)
-    assert len(session.hydrants) == 6
-    for hydrant in session.hydrants:
-        assert session.route(hydrant.cell,pred)
-        assert 'Unverified' in hydrant.supply
+def test_trucks_carry_onboard_water_without_hydrants():
+    session = ResponseSession(fleet_size=3)
+    assert not hasattr(session, 'hydrants')
+    assert all(c.water == session.tank_capacity > 0 for c in session.crews)
 
 
 def test_moving_building_rebuilds_fuel_priorities_roads_forecast_and_resets_crew():
@@ -89,8 +121,8 @@ def test_moving_building_rebuilds_fuel_priorities_roads_forecast_and_resets_crew
     assert session.crew_position == STAGING and session.crew_target is None
     session.set_scenario('Wind toward ocean')
     assert [42,24] in session.scenario['priority_cells']
-    with pytest.raises(ValueError,match='land'):
-        session.move_asset('A',(2,20))
+    with pytest.raises(ValueError,match='on the map'):
+        session.move_asset('A',(-1,20))
     with pytest.raises(ValueError,match='occupied'):
         session.move_asset('A',session.assets[1].cell)
     assert next(a for a in session.assets if a.id=='A').cell == (42,24)
@@ -122,10 +154,10 @@ def test_fire_and_crew_origins_rebuild_the_scenario_and_survive_weather_changes(
     session.set_scenario('Calm conditions')
     assert session.scenario['ignition_cells'] == [[39,24]]
     assert session.staging == session.crew_position == origin
-    with pytest.raises(ValueError,match='land'):
-        session.place_fire((1,20))
-    with pytest.raises(ValueError,match='land'):
-        session.place_staging((1,20))
+    with pytest.raises(ValueError,match='on the map'):
+        session.place_fire((-1,20))
+    with pytest.raises(ValueError,match='on the map'):
+        session.place_staging((48,20))
     session.place_fire(session.assets[0].cell)
     x,y = session.assets[0].cell
     assert session.sim.grid[y,x] == CellState.BURNING
@@ -259,5 +291,9 @@ def test_watering_keeps_autoplay_and_chases_without_teleport():
         last_pos = session.crew_position
         _ = last_pos
     assert saw_water
-    assert session.running or session.crew_status in ('Watering', 'Watered', 'Moving')
-    assert chased or session.crew_status in ('Watering', 'Watered')
+    finished = not np.any(session.sim.grid == CellState.BURNING)
+    assert finished or session.running or session.crew_status in ('Watering', 'Watered', 'Moving')
+    assert finished or chased or session.crew_status in ('Watering', 'Watered', 'Moving')
+    if finished:
+        assert not session.running
+        assert session.extinguished > 0

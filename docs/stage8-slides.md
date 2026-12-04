@@ -1,52 +1,69 @@
-# FireGuard AI - Presentation (6-8 minutes)
+# FireGuard AI — Presentation (6–8 minutes)
 
-## 1. The problem
-Limited firefighting resources; explore where containment and road access matter.
-One interactive educational dashboard. Edison - December 2026.
+## 1. FireGuard AI
 
-## 2. One system, distinct algorithms
-CA simulates spread. GA searches firebreak placements (the primary algorithm).
-A* and Dijkstra support crew routing. Random forest evaluates regional hazard
-separately. Streamlit replaces the old Pygame interface.
+Where could a fire spread next, and which assets can a crew reach in time?
 
-## 3. Interactive response map
-Move buildings; set fire and crew origins/destinations; close roads. Buildings
-show demo values. Hydrants, wind, forecast reach and road distances remain visible.
-Faster trucks animate along road bends; blocked roads cause detours or stops.
-Pick a real FireCube weather day: measured wind, humidity, rain and heat drive the fire.
+An interactive wildfire simulation by Edison.
 
-## 4. Why the shortcut is valid
-A* minimizes distance or modeled travel cost; Dijkstra verifies optimal cost.
-Connectors can beat the longer main-road route. Every segment must exist and
-remain open. Faster movement does not accelerate the fire's model clock.
-Crews may enter the forecast path only if they arrive two steps before the fire.
+## 2. How the model makes decisions
 
-## 5. Three AI trucks: value, water, best route
-Closest truck attacks the fire head while it is small; the others defend
-the building with the best value / (1 + ETA / horizon) and pre-wet it.
-16-unit tanks; refill where the drive there plus onward is cheapest. Why? logs every choice.
-Wind toward homes: no crew 6 lost, 98% burned -> 1 truck 2, 70% -> 3 trucks 0, 33%.
-Real 2021-08-02 weather: 6 lost, 100% -> 2, 72% -> 0, 23%.
+Cellular automata spread fire across neighboring fuel cells using wind and moisture.
 
-## 6. GA results
-36 original synthetic trials; three seeds; K=8, population=8, generations=6.
-Burned fraction: windy none .369, random .178 +/-.048, GA .111 +/-.020.
-Dense: none .583, random .532 +/-.098, GA .397 +/-.075.
-Small n; coastal demo and real-data ML are separate evaluations.
+Six simulated futures estimate which assets the fire could reach.
 
-## 7. FireCube: real data, honest outcome
-Official Greek FireCube 1.0 subset (CC BY 4.0), Attica/Evia summers 2017-2021.
-Train 2017-2019; validate 2020; test 2021. Regional burned-footprint hazard target,
-not fire-front prediction. AP .001295 vs reference .001337, AUC .4734: below
-reference. Excluded from response guidance. DOI: 10.5281/zenodo.6475592.
+The planner weighs exposure, arrival time, people, critical services and property value.
 
-## 8. Demo and verification
-191 unit tests passed; type checking and compilation passed. Show a selected
-route, dispatch, pause, close a road, and move an asset. Show the GA comparison
-Why? panel for None/Random/GA, and AI dispatch on a real weather day. Backup video accompanies the submission.
+## 3. Three trucks leave one station
 
-## 9. Limits and next steps
-Synthetic street map, assumed scale, no real ETA or verified safety. Abstract tank
-units and permanent modeled wetness simplify suppression. Need calibrated fire,
-real roads/weather, resource limits, broader data and expert validation.
-Educational algorithm demonstration; not an emergency decision system.
+Play assigns destinations and reveals the crew routes. Crews share roads until their routes diverge.
+
+## 4. Roads, water and time
+
+A* searches connected, open roads for the quickest arrival; slower access roads cost more. Dijkstra gives the same routes about 2x slower and remains the reference for the all-destination hose search.
+
+Each truck starts with 64 simulated water units. Crews only spray burning cells within hose reach; there are no hydrants, so an empty tank ends that truck's work.
+
+Wind is shown in mph. Fire advance is measured in feet per model update.
+
+## 5. What changed with three trucks?
+
+End-of-run asset counts for the current shared station and tank settings.
+
+Wind toward homes: 6 / 5 / 3 assets burning or burned.
+
+August 2, 2021 FireCube weather: 6 / 5 / 3 assets burning or burned.
+
+Each row compares zero, one and three trucks in that order. One seed per scenario, six illustrative assets, up to 80 updates.
+
+## 6. Where the genetic algorithm helps
+
+The genetic algorithm searches for firebreak placements within an eight-cell budget.
+
+Across three seeds in the original windy experiment, the average burned fraction was 36.9% without firebreaks, 17.8% with random placement and 11.1% with optimized placement.
+
+These historical trials evaluate firebreaks separately from the truck experiment.
+
+## 7. What FireCube contributes
+
+Historical daily weather comes from the Attica and Evia subset of FireCube 1.0, summers 2017–2021.
+
+Measured wind drives the simulated wind. Humidity, rain and temperature feed approximate moisture and ignition rules.
+
+The separate regional random forest scored 0.001295 average precision against a 0.001337 reference on the 2021 test set. It is excluded from dispatch.
+
+Source: FireCube 1.0, DOI 10.5281/zenodo.6475592, CC BY 4.0.
+
+## 8. Live demonstration
+
+Select a FireCube day in Settings. Press Play and follow the three destinations.
+
+Pause and inspect a road distance. Close a road and look for a detour or a blocked route.
+
+Switch between Random and Optimize and replay the incident. Why? compares the GA layout with the random one under the same initial conditions.
+
+## 9. What the results support
+
+The demo shows how routing, crew coordination and firebreak placement change outcomes in a synthetic town.
+
+Real response use would require calibrated fire timing, real road and water conditions, and independent validation against observed incidents.

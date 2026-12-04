@@ -21,13 +21,11 @@ def test_forecast_is_reproducible_and_does_not_change_live_state():
     np.testing.assert_array_equal(grid, session.sim.grid)
     assert rng == session.sim.rng.bit_generator.state
     assert session.sim.step_index == 0
-    assert not result.probability[:, :5].any()
 
 
 def test_ocean_and_assets_are_part_of_ca_scenario_used_by_ga():
     session = ResponseSession()
     session.sim.run(4)
-    assert np.all(session.sim.grid[:, :5] == CellState.EMPTY)
     fresh = simulation_from_scenario(session.scenario)
     for asset in session.assets:
         assert fresh.grid[asset.cell[1], asset.cell[0]] == CellState.FUEL

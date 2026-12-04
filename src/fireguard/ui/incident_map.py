@@ -7,27 +7,38 @@ _MAP = st.components.v2.component(
     'fireguard_incident_map',
     html='<div id="map"></div>',
     css='''
-    #map svg { width:100%; height:auto; display:block; user-select:none; }
-    [data-asset]:focus, [data-hydrant]:focus { outline:2px solid #176b80; }
-    [data-asset], [data-hydrant] { pointer-events:bounding-box; }
+    #map svg { width:100%; height:auto; max-height:calc(100vh - 240px); display:block; user-select:none; }
+    [data-asset]:focus { outline:2px solid #e04f4f; }
+    [data-asset] { pointer-events:bounding-box; }
     ''',
     js='''
 const instances=new WeakMap();
 export default function({data,parentElement,setTriggerValue}) {
   let state=instances.get(parentElement);
-  if (!state) {state={id:null,animation:null,raf:null};instances.set(parentElement,state);}
-  if (state.raf) cancelAnimationFrame(state.raf);
+  if (!state) {state={vehicles:new Map()};instances.set(parentElement,state);}
+  for(const vehicle of state.vehicles.values()) if(vehicle.raf) cancelAnimationFrame(vehicle.raf);
   const root=parentElement.querySelector('#map');
   root.innerHTML=data.svg;
   const svg=root.querySelector('svg');
-  const crew=svg.querySelector('[data-crew]');
   const motion=data.motion || {};
-  if (motion.id!==state.id) {
-    state.id=motion.id;
-    state.animation=motion.path?.length>1 ? {path:motion.path,costs:motion.costs||[],start:performance.now()} : null;
-  }
-  if (crew && state.animation && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
-    const animation=state.animation;
+  const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
+  for(const item of motion.vehicles || []) {
+    const crew=[...svg.querySelectorAll('[data-vehicle]')].find(e=>e.dataset.vehicle===item.id);
+    if(!crew) continue;
+    let vehicle=state.vehicles.get(item.id);
+    if(!vehicle) {vehicle={id:null,animation:null,raf:null};state.vehicles.set(item.id,vehicle);}
+    if(!motion.running || reduced || item.path?.length<2) {
+      vehicle.id=motion.id;vehicle.animation=null;
+    } else if(vehicle.id!==motion.id) {
+      vehicle.id=motion.id;
+      vehicle.animation={path:item.path,costs:item.costs||[],start:performance.now()};
+    }
+    const effects=[...crew.querySelectorAll('[data-active-spray]'),
+      ...[...svg.querySelectorAll('[data-wet-arrival]')].filter(e=>e.dataset.wetArrival===item.id)];
+    const fireBeforeArrival=[...svg.querySelectorAll('[data-fire-before-arrival]')].find(e=>e.dataset.fireBeforeArrival===item.id);
+    crew.dataset.animating='false';
+    if(!vehicle.animation) continue;
+    const animation=vehicle.animation;
     const lengths=animation.path.slice(1).map((p,i)=>animation.costs[i] ?? Math.hypot(p[0]-animation.path[i][0],p[1]-animation.path[i][1]));
     const total=lengths.reduce((a,b)=>a+b,0);
     const draw=now=>{
@@ -40,8 +51,10 @@ export default function({data,parentElement,setTriggerValue}) {
       const cx=Number(crew.dataset.cx),cy=Number(crew.dataset.cy);
       crew.setAttribute('transform',`translate(${x-cx},${y-cy})`);
       crew.dataset.animating=progress<1?'true':'false';
+      if(fireBeforeArrival) fireBeforeArrival.style.visibility=progress<1?'visible':'hidden';
+      for(const effect of effects) effect.style.visibility=progress<1?'hidden':'visible';
       crew.querySelector('[data-truck-body]')?.setAttribute('transform',`rotate(${Math.atan2((b[1]-a[1])*16,(b[0]-a[0])*20)*180/Math.PI} ${cx} ${cy})`);
-      if(progress<1) state.raf=requestAnimationFrame(draw);
+      if(progress<1) vehicle.raf=requestAnimationFrame(draw);
     };
     draw(performance.now());
   }
@@ -50,11 +63,11 @@ export default function({data,parentElement,setTriggerValue}) {
     const p=new DOMPoint(e.clientX,e.clientY).matrixTransform(svg.getScreenCTM().inverse());
     return [Math.round(p.x/20-.5),Math.round(p.y/16-.5)];
   };
-  const placing=['Fire start','Crew start','Crew end'].includes(data.mode);
+  const placing=['Fire start','Crew start'].includes(data.mode);
   svg.style.cursor=placing ? 'crosshair' : 'default';
   const ghost=document.createElementNS('http://www.w3.org/2000/svg','g');
   ghost.setAttribute('pointer-events','none');
-  ghost.innerHTML='<circle r="13" fill="white" fill-opacity=".8" stroke="#6553a1" stroke-width="2"/><text text-anchor="middle" y="4" font-size="11" fill="#6553a1">'+(data.mode==='Fire start'?'F':data.mode==='Crew start'?'S':'E')+'</text>';
+  ghost.innerHTML='<circle r="13" fill="white" fill-opacity=".8" stroke="#6553a1" stroke-width="2"/><text text-anchor="middle" y="4" font-size="11" fill="#6553a1">'+(data.mode==='Fire start'?'F':'S')+'</text>';
   ghost.style.display='none';svg.append(ghost);
   const snapped=cell=> data.mode==='Fire start' ? cell : data.nodes.reduce((a,b)=>Math.hypot(b[0]-cell[0],b[1]-cell[1])<Math.hypot(a[0]-cell[0],a[1]-cell[1])?b:a);
   svg.onpointermove=e=>{
@@ -67,11 +80,11 @@ export default function({data,parentElement,setTriggerValue}) {
     e.preventDefault();
     setTriggerValue('event',{kind:data.mode,cell:position(e),revision:data.revision});
   };
-  for (const item of svg.querySelectorAll('[data-asset],[data-hydrant]')) {
+  for (const item of svg.querySelectorAll('[data-asset]')) {
     item.onpointerdown=e=>{
       if (placing) return;
       e.stopPropagation();
-      const id=item.dataset.asset || item.dataset.hydrant;
+      const id=item.dataset.asset;
       if (data.mode!=='Buildings' || !item.dataset.asset) {
         setTriggerValue('event',{kind:'select',id}); return;
       }
@@ -84,7 +97,7 @@ export default function({data,parentElement,setTriggerValue}) {
       if (!drag || drag.item!==item) return;
       drag.cell=position(e);
       item.setAttribute('transform',`translate(${(drag.cell[0]-drag.x)*20},${(drag.cell[1]-drag.y)*16})`);
-      item.style.opacity=drag.cell[0]<5 ? '.35' : '.8';
+      item.style.opacity='.8';
     };
     item.onpointerup=e=>{
       if (!drag || drag.item!==item) return;
@@ -95,7 +108,7 @@ export default function({data,parentElement,setTriggerValue}) {
     };
     item.onpointercancel=()=>{drag=null;item.removeAttribute('transform');item.style.opacity='1';};
     item.onkeydown=e=>{
-      const id=item.dataset.asset || item.dataset.hydrant;
+      const id=item.dataset.asset;
       const steps={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]};
       if (data.mode==='Buildings' && item.dataset.asset && steps[e.key]) {
         e.preventDefault(); const [dx,dy]=steps[e.key];
@@ -105,7 +118,7 @@ export default function({data,parentElement,setTriggerValue}) {
       }
     };
   }
-  return ()=>{if(state.raf) cancelAnimationFrame(state.raf);};
+  return ()=>{for(const vehicle of state.vehicles.values()) if(vehicle.raf) cancelAnimationFrame(vehicle.raf);};
 }
 ''',
 )

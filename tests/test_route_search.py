@@ -37,7 +37,7 @@ def test_search_cannot_reuse_cached_edges_after_a_closure_or_hazard():
     s=ResponseSession();roads=s.mapped_roads()
     direct=find_route(roads,(44,28),(34,28),set(),set())
     assert direct
-    assert find_route(roads,(44,28),(34,28),set(),{'South road','East access'}) is None
+    assert find_route(roads,(44,28),(34,28),set(),{'South road','East access','Staging shortcut'}) is None
     assert find_route(roads,(44,28),(34,28),{(44,28)},set()) is None
 
 
@@ -66,8 +66,7 @@ def test_slow_vehicle_keeps_progress_on_access_roads_at_large_scale():
     s.vehicle_feet_per_step=400
     s.send_crew((33,28),'Water works',s.get_forecast(horizon=1,samples=1))
     s.advance(100)
-    # Arriving at a building pre-wets it, so the arrived crew reports Watered.
-    assert s.crew_position==(33,28) and s.crew_status=='Watered'
+    assert s.crew_position==(33,28) and s.crew_status=='Arrived'
 
 
 def test_ui_refresh_does_not_move_spray_or_resume_paused_simulation():
@@ -87,7 +86,7 @@ def test_fire_call_stops_instead_of_stitching_a_broken_route():
     s=ResponseSession();pred=s.get_forecast(horizon=1,samples=1)
     s.send_crew(*s.fire_approach_target(pred),pred)
     position=s.crew_position
-    s.closures={'South road','East access'}
+    s.closures={'South road','East access','Staging shortcut'}
     s.update_crew(pred)
     assert s.crew_position==position and s.crew_path is None and s.crew_status=='Blocked'
 

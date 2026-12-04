@@ -8,10 +8,9 @@
 
 FireGuard is a local educational simulation for exploring how fire, infrastructure,
 containment and crew routing interact. One Streamlit dashboard replaces the old
-Pygame interface. It displays synthetic buildings and values, hydrants, roads,
-wind, fire, forecast reach and the crew's actual route. Users can move buildings,
-choose fire and crew origins/destinations, close roads, advance the simulation,
-and compare containment strategies. No operational accuracy is claimed.
+Pygame interface. It displays synthetic buildings and values, roads,
+wind, fire, forecast reach and the crew's actual route. Users can pick weather,
+close roads, play the simulation, and switch between Random and Optimize. No operational accuracy is claimed.
 
 The system uses Python, NumPy, Pandas, scikit-learn and Streamlit. The optional
 legacy Pygame renderer is not needed to launch the application.
@@ -21,12 +20,12 @@ legacy Pygame renderer is not needed to launch the application.
 - **Cellular Automata (CA):** synchronous eight-neighbor spread, shaped by fuel,
   moisture and wind. States are empty, fuel, burning, burned and barrier. Six
   independently seeded continuations show how often each cell is reached within
-  the selected horizon. These frequencies are not calibrated probabilities.
+  a fixed 16-step horizon. These frequencies are not calibrated probabilities.
 - **Genetic Algorithm (GA):** searches a bounded set of firebreak cells using
   tournament selection, crossover, mutation, repair and elitism. Fitness runs the
   CA and penalizes burned fuel, optional priority-cell hits and budget overruns.
   The GA remains the primary containment optimizer; it does not optimize a real
-  fleet schedule. Dashboard defaults use K=8, population=8 and six generations.
+  fleet schedule. Dashboard defaults use K=12, population=6 and four generations (18 CA steps per evaluation).
 - **A* / Dijkstra:** supporting road searches. A* uses an admissible straight-line
   lower bound; Dijkstra supplies the exact-cost reference and the all-destination
   search for reachable hose positions. Shortest minimizes geometric length;
@@ -65,17 +64,16 @@ not a general performance guarantee.
 ## AI crew dispatch, water and real weather
 
 Up to **three trucks** respond (Settings → Fire trucks; the dashboard starts with
-three). Truck 1 starts at the editable crew start; trucks 2 and 3 at their own
-stations on the west and south roads. Each carries a 16-unit tank. Each watering pulse uses one unit; an empty
-tank puts nothing out. Arriving at a hydrant refills it, and arriving at a
-building ahead of the fire pre-wets it (its moisture becomes 1.0, so the CA
-cannot ignite it).
+three). Each truck starts at its own station along East access. Each carries a 64-unit tank. Each watering pulse uses one unit; an empty
+tank puts nothing out. There are no hydrants. A pulse only changes burning cells within hose reach. An early arrival at an unburned building leaves the ground and tank unchanged.
+
+**Play** enables AI dispatch and starts the fleet automatically; no separate
+Fight fire or AI dispatch click is required. Pause stops the response, and Play
+resumes it. After Reset, Play assigns fresh missions. The selected firebreak
+layout stays in place.
 
 With **AI dispatch** on, every truck plans its own job from one shared forecast:
 
-- **Refill:** if water is at or below 3 units, refill at the hydrant that minimizes the
-  Dijkstra travel cost from the crew plus the cost from that hydrant onward to
-  the next job (a test checks this against brute force over every hydrant).
 - **Defend:** otherwise defend the reachable threatened building with the highest
   `value score / (1 + ETA / horizon)`: valuable, threatened and close first.
 - **Initial attack:** with two or more trucks, the truck closest to the fire goes
@@ -107,6 +105,10 @@ wind term expects), fuel moisture from humidity and rain, and base spread
 probability from temperature. The moisture and temperature mappings are stated
 assumptions, not calibrations. The town map stays synthetic; only the weather is
 real. Days are listed largest real fire first (2021-08-02, Varympompi).
+
+**Current presentation runs.** With the shared station, 64-unit tanks and the same initial seed, the Wind toward homes scenario ended with 6 of 6 assets burning or burned with no crew, 5 with one truck and 3 with three trucks. Using the FireCube weather from August 2, 2021 produced the same three counts. Each run used the synthetic town and stopped when the fire and fleet finished, with an 80-update cap. These are counts at the end of each simulation. They do not measure historical property damage.
+
+**Historical comparison: 16-unit tanks, separate starting stations, and 0.75 outer-soak moisture.** These measurements used preventive soaking and separate stations. The current model only wets actively burning cells.
 
 **Measured effect** (`python -m fireguard.experiments.dispatch`, 80 steps, same
 fire seed in every run; buildings lost (value) · share of fuel burned;
@@ -173,13 +175,14 @@ budget limit conclusions. Source: reports/stage7_summary.csv and stage7_meta.jso
 
 ## Verification and reproducibility
 
-December 3 checks: **191 unit tests passed** in 159.2 seconds. They include CA,
+December 3 checks: **211 unit tests passed** in 163.79 seconds. They include CA,
 GA, scenario integrity, route costs, A*/Dijkstra agreement, connected shortcuts,
-closures, speed, repeated redraw invariance, watering, water use and refills,
-best-hydrant choice, AI dispatch, three-truck coordination, real-weather mapping
-and plan explanations.
-Type checking passed the six response/UI modules plus the portable launcher;
-compileall passed. Browser acceptance results are recorded separately in the
+closures, speed, repeated redraw invariance, watering, water use,
+AI dispatch, three-truck coordination, real-weather mapping
+and plan explanations. All five browser scripts (response, motion, priority,
+auto response, water sync) passed against a fresh local server. compileall
+passed; mypy was not installed in this environment, so type checking was not
+rerun. Browser acceptance results are recorded separately in the
 submission validation record; test counts do not imply real-world validation.
 
 ```bash

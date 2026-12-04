@@ -16,8 +16,21 @@ def test_single_dashboard_has_controls_without_workspace_navigation():
     assert [t.value for t in app.title] == ['FireGuard AI']
     assert not any(r.label == 'Workspace' for r in app.radio)
     assert any(b.label == 'Play' for b in app.button)
-    assert any(b.label == 'Compare' for b in app.button)
-    assert any(c.label == 'Firebreaks' for c in app.segmented_control)
+    assert any(b.label == 'Data' for b in app.button)
+    assert any(c.label == 'Strategy' for c in app.segmented_control)
+
+
+def test_strategy_toggle_follows_a_condition_reset_back_to_random():
+    app = AppTest.from_file(str(APP), default_timeout=60).run()
+    session = app.session_state['response_session']
+    session.strategy = 'ga'  # as after Optimize, without the slow GA run
+    app.session_state['response_strategy'] = 'GA firebreaks'
+    app.run()
+    assert next(c for c in app.segmented_control if c.label == 'Strategy').value == 'GA firebreaks'
+    session.reset()  # what Apply & reset and weather days do
+    app.run()
+    assert not app.exception
+    assert next(c for c in app.segmented_control if c.label == 'Strategy').value == 'Random firebreaks'
 
 
 def test_random_strategy_and_restart_use_the_same_incident():
@@ -39,7 +52,7 @@ def test_preset_replaces_conditions_and_clears_old_plan():
     session.apply_strategy('random', 3)
     session.set_scenario('Wind toward ocean')
     assert session.sim.params.wind_direction_deg == 180
-    assert session.strategy == 'none' and not session.barriers
+    assert session.strategy == 'random' and len(session.barriers) == session.budget
     assert session.sim.step_index == 0 and not session.running
 
 
@@ -52,7 +65,7 @@ def test_comparison_uses_same_conditions_without_replacing_live_incident():
     rng = copy.deepcopy(session.sim.rng.bit_generator.state)
     layout = list(session.barriers)
     rows = session.compare_strategies(ga_config=GAConfig(pop_size=2, generations=1, steps=3))
-    assert [r['Strategy'] for r in rows] == ['No firebreaks', 'Random firebreaks', 'GA firebreaks']
+    assert [r['Strategy'] for r in rows] == ['Random firebreaks', 'GA firebreaks']
     assert all(r['Firebreak cells'] <= 3 for r in rows)
     np.testing.assert_array_equal(grid, session.sim.grid)
     assert rng == session.sim.rng.bit_generator.state
@@ -61,7 +74,7 @@ def test_comparison_uses_same_conditions_without_replacing_live_incident():
     assert not session.comparison
 
 
-def test_play_pause_and_stepping_share_one_state():
+def test_play_pause_and_resume_share_one_state():
     app = AppTest.from_file(str(APP), default_timeout=60).run()
     session = app.session_state['response_session']
     app.button(key='response_play').click().run()
@@ -69,7 +82,12 @@ def test_play_pause_and_stepping_share_one_state():
     tick = session.sim.step_index
     app.button(key='response_play').click().run()
     assert not app.exception and not session.running
-    app.button(key='response_step').click().run()
+    assert not any(b.key=='response_step' for b in app.button)
+    app.run()
+    assert session.sim.step_index == tick
+    app.button(key='response_play').click().run()
+    session.last_tick_at -= 2
+    app.run()
     assert session.sim.step_index == tick + 1
 
 
